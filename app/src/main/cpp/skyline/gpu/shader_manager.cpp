@@ -161,6 +161,9 @@ namespace skyline::gpu {
         glSpirvProfile.has_broken_spirv_subgroup_shuffle = false;
         glSpirvProfile.has_broken_spirv_vector_access_chain = false;
         glSpirvProfile.disable_subgroup_shuffle = true;
+        // OpenGL ES has no base vertex or base instance in the shader (the Vulkan ones are what "vertex index - base vertex" is made of): gl_VertexID and gl_InstanceID are used as they are,
+        // and the base instance of a draw has to be emulated when it draws (item E12, phase 4)
+        glSpirvProfile.support_vertex_instance_id = true;
 
         Shader::Settings::values = {
             #ifdef NDEBUG

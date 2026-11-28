@@ -171,14 +171,29 @@ namespace skyline::gpu::gl {
             return;
         }
 
+        // A pipeline without a fragment shader (a pass that only writes depth, for example) is linked with one that does nothing: OpenGL ES doesn't link a program that only has a vertex shader unless it's separable
+        bool hasFragment{std::ranges::any_of(pipeline.stages, [](const auto &stage) { return stage.stage == vk::ShaderStageFlagBits::eFragment; })};
+        if (!hasFragment) {
+            if (!emptyFragmentShader) {
+                constexpr const char *EmptyFragment{"#version 320 es\nprecision highp float;\nvoid main() {}\n"};
+                emptyFragmentShader = glCreateShader(GL_FRAGMENT_SHADER);
+                glShaderSource(emptyFragmentShader, 1, &EmptyFragment, nullptr);
+                glCompileShader(emptyFragmentShader);
+            }
+        }
+
         GLuint program{glCreateProgram()};
         for (auto shader : shaders)
             glAttachShader(program, shader);
+        if (!hasFragment)
+            glAttachShader(program, emptyFragmentShader);
         glLinkProgram(program);
         for (auto shader : shaders) {
             glDetachShader(program, shader);
             glDeleteShader(shader);
         }
+        if (!hasFragment)
+            glDetachShader(program, emptyFragmentShader);
 
         GLint status{};
         glGetProgramiv(program, GL_LINK_STATUS, &status);

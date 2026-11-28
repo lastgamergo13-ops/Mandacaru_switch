@@ -49,6 +49,7 @@ namespace skyline::gpu::gl {
         std::map<std::string, u64> errorCounts; //!< The first line of the error of the driver (without the position) -> how many shaders or programs had it
         std::unordered_map<u64, u32> programs; //!< The linked programs by the id of the pipeline
         i64 lastSummaryMs{};
+        u32 emptyFragmentShader{}; //!< A fragment shader that does nothing, for the pipelines that have none (OpenGL ES can't link a program without one that isn't separable)
 
         /**
          * @return The shader object, 0 if it didn't compile (the failure is counted and logged)
