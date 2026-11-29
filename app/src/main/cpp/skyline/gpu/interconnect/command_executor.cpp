@@ -104,6 +104,17 @@ namespace skyline::gpu::interconnect {
         TRACE_EVENT_FMT("gpu", "ProcessSlot: {}, execution: {}", fmt::ptr(slot), u64{slot->executionTag});
         auto &gpu{*state.gpu};
 
+        if (*state.settings->graphicsApi == GraphicsApi::OpenGL) {
+            // The OpenGL ES backend does the rendering: the Vulkan commands aren't run (a driver bug of the Vulkan GPU work was crashing the emulator, and the GPU did everything twice). The
+            // cycle is still submitted, empty, so its fence and semaphore are signalled and everything that waits for the GPU (the syncpoints of the guest, the waiter thread) goes on
+            slot->nodes.clear();
+            slot->commandBuffer.end();
+            slot->ready = false;
+            gpu.scheduler.SubmitEmpty(slot->cycle);
+            slot->allocator.Reset();
+            return;
+        }
+
         vk::RenderPass lRenderPass;
         u32 subpassIndex;
 

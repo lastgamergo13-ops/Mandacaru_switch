@@ -122,4 +122,34 @@ namespace skyline::gpu {
         cycle->NotifySubmitted();
         cycleQueue.Push(cycle);
     }
+
+    void CommandScheduler::SubmitEmpty(std::shared_ptr<FenceCycle> cycle) {
+        boost::container::small_vector<vk::Semaphore, 1> waitSemaphores;
+        boost::container::small_vector<vk::PipelineStageFlags, 1> waitStages;
+        if (cycle->semaphoreSubmitWait) {
+            waitSemaphores.push_back(cycle->semaphore); // Only to make sure the semaphore is unsignalled, like in SubmitCommandBuffer
+            waitStages.push_back(vk::PipelineStageFlagBits::eTopOfPipe);
+        }
+
+        try {
+            std::scoped_lock lock{gpu.queueMutex};
+            gpu.vkQueue.submit(vk::SubmitInfo{
+                .waitSemaphoreCount = static_cast<u32>(waitSemaphores.size()),
+                .pWaitSemaphores = waitSemaphores.data(),
+                .pWaitDstStageMask = waitStages.data(),
+                .commandBufferCount = 0,
+                .signalSemaphoreCount = 1,
+                .pSignalSemaphores = &cycle->semaphore,
+            }, cycle->fence);
+        } catch (const vk::DeviceLostError &e) {
+            Breadcrumbs::Get().Add("vkQueueSubmit (empty) failed with VK_ERROR_DEVICE_LOST");
+            Breadcrumbs::Get().Dump("device lost");
+            LogProcessMemory("device lost");
+            std::this_thread::sleep_for(std::chrono::seconds(5));
+            throw exception("Vulkan device lost!");
+        }
+
+        cycle->NotifySubmitted();
+        cycleQueue.Push(cycle);
+    }
 }

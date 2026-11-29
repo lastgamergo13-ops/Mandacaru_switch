@@ -118,6 +118,12 @@ namespace skyline::gpu {
         void SubmitCommandBuffer(const vk::raii::CommandBuffer &commandBuffer, std::shared_ptr<FenceCycle> cycle, span<vk::Semaphore> waitSemaphores = {}, span<vk::Semaphore> signalSemaphore = {});
 
         /**
+         * @brief Submits nothing to the GPU but signals the fence and the semaphore of the cycle like SubmitCommandBuffer() does, so everything that waits on the cycle goes on (used when the OpenGL ES backend does the rendering and the Vulkan commands are dropped)
+         * @note The supplied cycle **must** be from AllocateCommandBuffer()
+         */
+        void SubmitEmpty(std::shared_ptr<FenceCycle> cycle);
+
+        /**
          * @brief Submits a command buffer recorded with the supplied function synchronously
          * @param waitSemaphores A span of all (excl fence cycle) semaphores that should be waited on by the GPU before executing the command buffer
          * @param signalSemaphore A span of all semaphores that should be signalled by the GPU after executing the command buffer

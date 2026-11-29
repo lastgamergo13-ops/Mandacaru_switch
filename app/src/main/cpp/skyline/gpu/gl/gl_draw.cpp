@@ -168,8 +168,8 @@ namespace skyline::gpu::gl {
         if (!queued)
             return;
 
-        LOGINF("OpenGL ES draws so far: {} recorded, {} executed, {} with an OpenGL ES error; skipped: no pipeline {}, program not linked {}, no color target {}, topology {}, transform feedback {}, vertex format {}, unmapped memory {}, too much data {}, uniform blocks past the bindings {}",
-               queued.load(), executed.load(), glErrors.load(), noPipeline.load(), noProgram.load(), noColorTarget.load(), unsupportedTopology.load(), transformFeedback.load(), unsupportedAttribute.load(), unmappedMemory.load(), tooLarge.load(), uniformBuffersPast.load());
+        LOGINF("OpenGL ES draws so far: {} recorded, {} executed, {} with an OpenGL ES error; skipped: no pipeline {}, program not linked {}, no color target {}, topology {}, transform feedback {}, vertex format {}, unmapped memory {}, too much data {}, uniform blocks past the bindings {}; {} draw(s) flipped vertically",
+               queued.load(), executed.load(), glErrors.load(), noPipeline.load(), noProgram.load(), noColorTarget.load(), unsupportedTopology.load(), transformFeedback.load(), unsupportedAttribute.load(), unmappedMemory.load(), tooLarge.load(), uniformBuffersPast.load(), flippedDraws.load());
     }
 
     bool MakeVertexAttribute(const GlPipelineLayout::Attribute &source, GlVertexAttribute &attribute) {
@@ -360,6 +360,14 @@ namespace skyline::gpu::gl {
         if (clipControl)
             clipControl(command.flipY ? ClipUpperLeft : ClipLowerLeft, ClipZeroToOne);
         glDepthRangef(command.minDepth, command.maxDepth);
+        if (command.flipY)
+            stats.flippedDraws++;
+        if (loggedViewports < 3 && (command.viewportWidth != lastViewportWidth || command.flipY != lastFlip)) {
+            loggedViewports++;
+            lastViewportWidth = command.viewportWidth;
+            lastFlip = command.flipY;
+            LOGINF("OpenGL ES draw viewport: {}x{} at ({}, {}), flipped vertically: {}, depth {} to {}, glClipControlEXT {}", command.viewportWidth, command.viewportHeight, command.viewportX, command.viewportY, command.flipY, command.minDepth, command.maxDepth, clipControl ? "available" : "NOT available");
+        }
 
         glUseProgram(program);
         glBindVertexArray(vertexArray);

@@ -81,6 +81,7 @@ namespace skyline::gpu::gl {
         std::atomic<u64> queued{}, executed{}, glErrors{};
         std::atomic<u64> noPipeline{}, noProgram{}, noColorTarget{}, unsupportedTopology{}, transformFeedback{}, unsupportedAttribute{}, unmappedMemory{}, tooLarge{};
         std::atomic<u64> uniformBuffersPast{};
+        std::atomic<u64> flippedDraws{};
 
         static GlDrawStats &Get();
 
@@ -162,6 +163,9 @@ namespace skyline::gpu::gl {
         std::array<u32, DrawMaxUniformBindings> uniformBuffers{};
         std::array<std::shared_ptr<const std::vector<u8>>, DrawMaxUniformBindings> uploaded; //!< What each uniform buffer holds (so the same contents aren't uploaded again)
         u32 loggedErrors{};
+        u32 loggedViewports{};
+        i32 lastViewportWidth{-1};
+        bool lastFlip{};
 
       public:
         GlDrawResources();
