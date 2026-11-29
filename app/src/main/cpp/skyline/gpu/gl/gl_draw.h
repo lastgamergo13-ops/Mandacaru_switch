@@ -62,6 +62,7 @@ namespace skyline::gpu::gl {
      */
     void TraceStage(const char *stage); //!< The step of the presentation of a frame (a string literal)
     void TraceDrain(u32 index, u32 total); //!< The command of the queue that is running
+    void TraceCommand(const char *kind); //!< The kind of the command that is running (a string literal): "clear", "blit" or "draw"
     void TraceShader(u64 pipelineId, const char *step); //!< The pipeline whose shaders are being compiled or linked
     void TraceDraw(const struct GlDrawCommand &command, const char *step); //!< The draw that is running and what it's doing (a string literal)
 

@@ -228,6 +228,7 @@ namespace skyline::gpu::gl {
         } parameters{left, top, right - left, bottom - top, clearSurface.rEnable, clearSurface.gEnable, clearSurface.bEnable, clearSurface.aEnable};
 
         GlCommandQueue::Get().Push([guest = std::move(guest), color, parameters](GlRenderContext &context) {
+            TraceCommand("clear");
             auto *texture{context.renderTargets.FindOrCreate(guest)};
             if (!texture)
                 return;
@@ -548,6 +549,7 @@ namespace skyline::gpu::gl {
         };
 
         GlCommandQueue::Get().Push([src = std::move(srcGuestTexture), dst = std::move(dstGuestTexture), parameters](GlRenderContext &context) {
+            TraceCommand("blit");
             // A format that the OpenGL ES backend doesn't handle is reported (once per format) and the blit is skipped, so the next unhandled thing shows up in the same log
             for (const auto *guest : {&src, &dst}) {
                 if (!GetGlFormat(guest->format->vkFormat)) {

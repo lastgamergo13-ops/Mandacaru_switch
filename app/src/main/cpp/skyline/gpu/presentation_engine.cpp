@@ -263,12 +263,14 @@ namespace skyline::gpu {
             }, [] {});
         } catch (const signal::SignalException &e) {
             LOGE("{}\nStack Trace:{}", e.what(), state.loader->GetStackTrace(e.frames));
+            gl::LogGlPresentTrace(); // What the OpenGL ES backend was doing (the crash can be inside the driver, where the stack trace says little)
             if (state.process)
                 state.process->Kill(false);
             else
                 std::rethrow_exception(std::current_exception());
         } catch (const std::exception &e) {
             LOGE("{}", e.what());
+            gl::LogGlPresentTrace();
             if (state.process)
                 state.process->Kill(false);
             else

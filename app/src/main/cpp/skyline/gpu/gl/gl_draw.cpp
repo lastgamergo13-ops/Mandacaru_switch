@@ -32,6 +32,7 @@ namespace skyline::gpu::gl {
             std::atomic<u64> drawPipeline{};
             std::atomic<u32> drawMode{}, drawCount{}, drawInstances{}, drawVertexBytes{}, drawIndexBytes{}, drawUniforms{};
             std::atomic<bool> drawIndexed{};
+            std::atomic<const char *> commandKind{"none yet"};
             std::atomic<u64> shaderPipeline{};
             std::atomic<const char *> shaderStep{"none yet"};
             std::atomic<i64> shaderMs{};
@@ -119,6 +120,10 @@ namespace skyline::gpu::gl {
         trace.drainTotal.store(total, std::memory_order_relaxed);
     }
 
+    void TraceCommand(const char *kind) {
+        trace.commandKind.store(kind, std::memory_order_relaxed);
+    }
+
     void TraceShader(u64 pipelineId, const char *step) {
         trace.shaderPipeline.store(pipelineId, std::memory_order_relaxed);
         trace.shaderStep.store(step, std::memory_order_relaxed);
@@ -143,7 +148,7 @@ namespace skyline::gpu::gl {
 
     void LogGlPresentTrace() {
         auto now{NowMs()};
-        LOGE("OpenGL ES presentation thread: in the step '{}' for {} ms (step #{} since the start); running command {} of {} of the queue", trace.stage.load(), now - trace.stageMs.load(), trace.stageCount.load(), trace.drainIndex.load(), trace.drainTotal.load());
+        LOGE("OpenGL ES presentation thread: in the step '{}' for {} ms (step #{} since the start); running command {} of {} of the queue (a '{}' command)", trace.stage.load(), now - trace.stageMs.load(), trace.stageCount.load(), trace.drainIndex.load(), trace.drainTotal.load(), trace.commandKind.load());
         LOGE("OpenGL ES last draw (#{}): step '{}' since {} ms, pipeline {}, mode 0x{:X}, {} {}, {} instance(s), {} byte(s) of vertices, {} byte(s) of indices, {} uniform block(s)", trace.drawNumber.load(), trace.drawStep.load(), now - trace.drawMs.load(), trace.drawPipeline.load(), trace.drawMode.load(),
              trace.drawIndexed.load() ? "indexed count" : "count", trace.drawCount.load(), trace.drawInstances.load(), trace.drawVertexBytes.load(), trace.drawIndexBytes.load(), trace.drawUniforms.load());
         LOGE("OpenGL ES last shader work: pipeline {}, step '{}' since {} ms", trace.shaderPipeline.load(), trace.shaderStep.load(), now - trace.shaderMs.load());
@@ -325,6 +330,7 @@ namespace skyline::gpu::gl {
     void GlDrawResources::Execute(GlRenderContext &context, const GlDrawCommand &command) {
         auto &stats{GlDrawStats::Get()};
         stats.Report();
+        TraceCommand("draw");
         TraceDraw(command, "start");
 
         GLuint program{GlShaderTest::Get().GetProgram(command.pipelineId)};
