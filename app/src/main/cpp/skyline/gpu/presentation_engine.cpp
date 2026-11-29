@@ -467,7 +467,9 @@ namespace skyline::gpu {
     }
 
     void PresentationEngine::PresentFrameGl(const PresentableFrame &frame) {
+        gl::TraceStage("waiting for the fence of the frame");
         frame.fence.Wait(state.soc->host1x);
+        gl::TraceStage("creating the context");
 
         // Any failure here is NOT handled on purpose (no fallback to Vulkan, the frames aren't dropped): the exception ends the emulator so it's clear what the OpenGL ES backend is missing
         if (!egl || eglContextGeneration != eglWindowGeneration) {
@@ -489,8 +491,11 @@ namespace skyline::gpu {
 
         // What the guest asked the OpenGL ES backend to do since the last frame runs here, on the thread that owns the context
         gl::GlRenderContext renderContext{*renderTargets, *textures, *drawResources};
+        gl::TraceStage("running the commands of the guest");
         gl::GlCommandQueue::Get().Drain(renderContext);
+        gl::TraceStage("compiling the shaders");
         gl::GlShaderTest::Get().Process(); // Compiles some of the GLSL that was made for the shaders of the game
+        gl::TraceStage("finding the presented texture");
 
         auto [width, height]{egl->GetSize()};
 
@@ -500,6 +505,7 @@ namespace skyline::gpu {
             presented = renderTargets->FindByAddress(frame.textureView->texture->guest->mappings.front().data());
 
         if (presented) {
+            gl::TraceStage("copying the presented texture to the screen");
             GLuint presentedFramebuffer{renderTargets->Framebuffer(*presented)}; // First: making it binds the draw framebuffer
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
             glDisable(GL_SCISSOR_TEST);
@@ -511,7 +517,10 @@ namespace skyline::gpu {
             glBlitFramebuffer(0, 0, static_cast<GLint>(presented->Width()), static_cast<GLint>(presented->Height()), 0, height, width, 0, GL_COLOR_BUFFER_BIT, GL_LINEAR);
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
         }
+        gl::TraceStage("drawing the texture gallery");
         gallery->Draw(width, height, glFrameCounter++, presented != nullptr);
+        gl::TraceStage("eglSwapBuffers");
         egl->SwapBuffers();
+        gl::TraceStage("frame presented");
     }
 }

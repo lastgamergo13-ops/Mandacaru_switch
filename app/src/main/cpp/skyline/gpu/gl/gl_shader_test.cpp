@@ -5,6 +5,7 @@
 #include <GLES3/gl32.h>
 #include <fmt/format.h>
 #include "gl_shader_test.h"
+#include "gl_draw.h"
 
 namespace skyline::gpu::gl {
     GlShaderTest &GlShaderTest::Get() {
@@ -167,6 +168,7 @@ namespace skyline::gpu::gl {
     }
 
     void GlShaderTest::Link(const Pending &pipeline) {
+        TraceShader(pipeline.pipelineId, "compiling the shaders");
         std::vector<GLuint> shaders;
         bool allCompiled{true};
         for (const auto &stage : pipeline.stages) {
@@ -194,6 +196,7 @@ namespace skyline::gpu::gl {
             }
         }
 
+        TraceShader(pipeline.pipelineId, "linking the program");
         GLuint program{glCreateProgram()};
         for (auto shader : shaders)
             glAttachShader(program, shader);
@@ -209,6 +212,7 @@ namespace skyline::gpu::gl {
 
         GLint status{};
         glGetProgramiv(program, GL_LINK_STATUS, &status);
+        TraceShader(pipeline.pipelineId, "linked (or failed to link)");
         if (status) {
             linkedPrograms++;
             programs[pipeline.pipelineId] = program;

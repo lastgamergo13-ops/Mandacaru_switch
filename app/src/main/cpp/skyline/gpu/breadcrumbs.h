@@ -10,6 +10,10 @@
 #include <fstream>
 #include <common.h>
 
+namespace skyline::gpu::gl {
+    void LogGlPresentTrace(); //!< Defined in gl/gl_draw.cpp: what the presentation thread of the OpenGL ES backend was doing
+}
+
 namespace skyline::gpu {
     /**
      * @brief A short history of what the GPU was asked to do, written to the log when the GPU hangs or the device is lost
@@ -90,6 +94,8 @@ namespace skyline::gpu {
                 const auto &entry{entries[sequence % Capacity]};
                 LOGE("  [{:>8}] #{} {}", entry.timeMs, entry.sequence, entry.text);
             }
+
+            gl::LogGlPresentTrace();
 
             u32 head{drawHead.load(std::memory_order_relaxed)};
             u32 shown{std::min<u32>(head, DrawCapacity)};

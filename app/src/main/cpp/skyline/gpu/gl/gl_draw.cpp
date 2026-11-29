@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <string_view>
 #include <GLES3/gl32.h>
 #include <fmt/format.h>
 #include <gpu/interconnect/maxwell_3d/packed_pipeline_state.h>
@@ -14,6 +15,26 @@ namespace skyline::gpu::gl {
 
     namespace {
         thread_local GlPipelineLayout publishedLayout;
+
+        i64 NowMs() {
+            return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        }
+
+        struct PresentTrace {
+            std::atomic<const char *> stage{"none yet"};
+            std::atomic<i64> stageMs{};
+            std::atomic<u64> stageCount{}; //!< How many stages were entered (a frame has several)
+            std::atomic<u32> drainIndex{}, drainTotal{};
+            std::atomic<u64> drawNumber{};
+            std::atomic<const char *> drawStep{"none yet"};
+            std::atomic<i64> drawMs{};
+            std::atomic<u64> drawPipeline{};
+            std::atomic<u32> drawMode{}, drawCount{}, drawInstances{}, drawVertexBytes{}, drawIndexBytes{}, drawUniforms{};
+            std::atomic<bool> drawIndexed{};
+            std::atomic<u64> shaderPipeline{};
+            std::atomic<const char *> shaderStep{"none yet"};
+            std::atomic<i64> shaderMs{};
+        } trace;
 
         struct Widths {
             u8 components;
@@ -84,6 +105,48 @@ namespace skyline::gpu::gl {
             const auto &binding{packed->vertexBindings[i]};
             layout.streams[i] = {.enabled = binding.enable, .instanced = binding.inputRate == 1, .divisor = binding.divisor};
         }
+    }
+
+    void TraceStage(const char *stage) {
+        trace.stage.store(stage, std::memory_order_relaxed);
+        trace.stageMs.store(NowMs(), std::memory_order_relaxed);
+        trace.stageCount.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    void TraceDrain(u32 index, u32 total) {
+        trace.drainIndex.store(index, std::memory_order_relaxed);
+        trace.drainTotal.store(total, std::memory_order_relaxed);
+    }
+
+    void TraceShader(u64 pipelineId, const char *step) {
+        trace.shaderPipeline.store(pipelineId, std::memory_order_relaxed);
+        trace.shaderStep.store(step, std::memory_order_relaxed);
+        trace.shaderMs.store(NowMs(), std::memory_order_relaxed);
+    }
+
+    void TraceDraw(const GlDrawCommand &command, const char *step) {
+        if (trace.drawStep.load(std::memory_order_relaxed) == nullptr || std::string_view{step} == "start") {
+            trace.drawNumber.fetch_add(1, std::memory_order_relaxed);
+            trace.drawPipeline.store(command.pipelineId, std::memory_order_relaxed);
+            trace.drawMode.store(command.mode, std::memory_order_relaxed);
+            trace.drawCount.store(command.count, std::memory_order_relaxed);
+            trace.drawInstances.store(command.instanceCount, std::memory_order_relaxed);
+            trace.drawVertexBytes.store(static_cast<u32>(command.vertexData.size()), std::memory_order_relaxed);
+            trace.drawIndexBytes.store(static_cast<u32>(command.indexData.size()), std::memory_order_relaxed);
+            trace.drawUniforms.store(static_cast<u32>(command.uniforms.size()), std::memory_order_relaxed);
+            trace.drawIndexed.store(command.indexed, std::memory_order_relaxed);
+        }
+        trace.drawStep.store(step, std::memory_order_relaxed);
+        trace.drawMs.store(NowMs(), std::memory_order_relaxed);
+    }
+
+    void LogGlPresentTrace() {
+        auto now{NowMs()};
+        LOGE("OpenGL ES presentation thread: in the step '{}' for {} ms (step #{} since the start); running command {} of {} of the queue", trace.stage.load(), now - trace.stageMs.load(), trace.stageCount.load(), trace.drainIndex.load(), trace.drainTotal.load());
+        LOGE("OpenGL ES last draw (#{}): step '{}' since {} ms, pipeline {}, mode 0x{:X}, {} {}, {} instance(s), {} byte(s) of vertices, {} byte(s) of indices, {} uniform block(s)", trace.drawNumber.load(), trace.drawStep.load(), now - trace.drawMs.load(), trace.drawPipeline.load(), trace.drawMode.load(),
+             trace.drawIndexed.load() ? "indexed count" : "count", trace.drawCount.load(), trace.drawInstances.load(), trace.drawVertexBytes.load(), trace.drawIndexBytes.load(), trace.drawUniforms.load());
+        LOGE("OpenGL ES last shader work: pipeline {}, step '{}' since {} ms", trace.shaderPipeline.load(), trace.shaderStep.load(), now - trace.shaderMs.load());
+        GlDrawStats::Get().Report();
     }
 
     const GlPipelineLayout &GetPublishedPipelineLayout() {
@@ -245,6 +308,7 @@ namespace skyline::gpu::gl {
     void GlDrawResources::Execute(GlRenderContext &context, const GlDrawCommand &command) {
         auto &stats{GlDrawStats::Get()};
         stats.Report();
+        TraceDraw(command, "start");
 
         GLuint program{GlShaderTest::Get().GetProgram(command.pipelineId)};
         if (!program) {
@@ -279,6 +343,7 @@ namespace skyline::gpu::gl {
         glBindVertexArray(vertexArray);
 
         // The vertices
+        TraceDraw(command, "uploading the vertices");
         glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
         glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(std::max<size_t>(command.vertexData.size(), 16)), command.vertexData.empty() ? nullptr : command.vertexData.data(), GL_STREAM_DRAW);
         for (u32 i{}; i < DrawVertexStreamCount; i++) {
@@ -305,6 +370,7 @@ namespace skyline::gpu::gl {
         }
 
         // The constant buffers: every uniform block is bound to a buffer that is as big as the block (see DrawUniformBlockSize)
+        TraceDraw(command, "uploading the constant buffers");
         static const std::vector<u8> zeros(DrawUniformBlockSize);
         for (const auto &uniform : command.uniforms) {
             if (uniform.binding >= DrawMaxUniformBindings) {
@@ -334,13 +400,17 @@ namespace skyline::gpu::gl {
         }
 
         if (command.indexed) {
+            TraceDraw(command, "uploading the indices");
             glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
             glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(command.indexData.size()), command.indexData.data(), GL_STREAM_DRAW);
+            TraceDraw(command, "inside glDrawElementsInstancedBaseVertex");
             glDrawElementsInstancedBaseVertex(command.mode, static_cast<GLsizei>(command.count), command.indexType, nullptr, static_cast<GLsizei>(command.instanceCount), command.baseVertex);
         } else {
+            TraceDraw(command, "inside glDrawArraysInstanced");
             glDrawArraysInstanced(command.mode, 0, static_cast<GLsizei>(command.count), static_cast<GLsizei>(command.instanceCount));
         }
 
+        TraceDraw(command, "checking for errors (glGetError waits for the driver)");
         if (auto error{glGetError()}; error != GL_NO_ERROR) {
             stats.glErrors++;
             if (loggedErrors < 12) {
@@ -352,5 +422,6 @@ namespace skyline::gpu::gl {
         } else {
             stats.executed++;
         }
+        TraceDraw(command, "done");
     }
 }

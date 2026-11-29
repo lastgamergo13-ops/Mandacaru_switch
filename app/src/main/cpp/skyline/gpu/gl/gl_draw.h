@@ -57,6 +57,20 @@ namespace skyline::gpu::gl {
     const GlPipelineLayout &GetPublishedPipelineLayout();
 
     /**
+     * @brief What the presentation thread is doing, written to the log by the watchdog when no frame is presented for a while (a thread that is stuck inside the OpenGL ES driver leaves no other trace)
+     * @note Only a few atomic writes, cheap enough to do for every draw
+     */
+    void TraceStage(const char *stage); //!< The step of the presentation of a frame (a string literal)
+    void TraceDrain(u32 index, u32 total); //!< The command of the queue that is running
+    void TraceShader(u64 pipelineId, const char *step); //!< The pipeline whose shaders are being compiled or linked
+    void TraceDraw(const struct GlDrawCommand &command, const char *step); //!< The draw that is running and what it's doing (a string literal)
+
+    /**
+     * @brief Writes what the presentation thread was doing to the log (called by the watchdog together with the GPU breadcrumbs)
+     */
+    void LogGlPresentTrace();
+
+    /**
      * @brief Why the OpenGL ES backend couldn't run a draw, counted and written to the log with the draws that ran (so what is missing shows up in the first test)
      */
     class GlDrawStats {

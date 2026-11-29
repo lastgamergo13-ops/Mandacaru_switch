@@ -2,6 +2,7 @@
 
 #include <common.h>
 #include "gl_command_queue.h"
+#include "gl_draw.h"
 
 namespace skyline::gpu::gl {
     GlCommandQueue &GlCommandQueue::Get() {
@@ -29,7 +30,11 @@ namespace skyline::gpu::gl {
             pending.swap(commands);
         }
 
-        for (auto &command : pending)
+        u32 total{static_cast<u32>(pending.size())}, index{};
+        for (auto &command : pending) {
+            TraceDrain(++index, total);
             command(context);
+        }
+        TraceDrain(0, 0);
     }
 }
