@@ -122,6 +122,8 @@ namespace skyline::gpu::gl {
         u64 pipelineId{};
         GuestTexture colorTarget{};
         i32 viewportX{}, viewportY{}, viewportWidth{}, viewportHeight{};
+        bool flipY{}; //!< If the image is flipped vertically (the Vulkan viewport has a negative height), done with GL_EXT_clip_control
+        float minDepth{0.0f}, maxDepth{1.0f};
         u32 mode{}; //!< A GLenum
         bool indexed{};
         u32 indexType{}; //!< A GLenum

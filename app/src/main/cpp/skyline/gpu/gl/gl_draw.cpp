@@ -4,6 +4,7 @@
 #include <chrono>
 #include <string_view>
 #include <GLES3/gl32.h>
+#include <EGL/egl.h>
 #include <fmt/format.h>
 #include <gpu/interconnect/maxwell_3d/packed_pipeline_state.h>
 #include "gl_render_target_cache.h"
@@ -290,6 +291,22 @@ namespace skyline::gpu::gl {
         }
     }
 
+    namespace {
+        // GL_EXT_clip_control: the same clip space as Vulkan (depth from 0 to 1 and, with the upper left origin, the image flipped vertically). The functions aren't exported by libGLESv2
+        constexpr u32 ClipLowerLeft{0x8CA1}, ClipUpperLeft{0x8CA2}, ClipNegativeOneToOne{0x935E}, ClipZeroToOne{0x935F};
+        using ClipControlFunction = void (*)(GLenum, GLenum);
+
+        ClipControlFunction GetClipControl() {
+            static ClipControlFunction function{[] {
+                auto pointer{reinterpret_cast<ClipControlFunction>(eglGetProcAddress("glClipControlEXT"))};
+                if (!pointer)
+                    LOGINF("OpenGL ES: glClipControlEXT isn't available, the draws that need a vertical flip (almost all of them) come out upside down");
+                return pointer;
+            }()};
+            return function;
+        }
+    }
+
     GlDrawResources::GlDrawResources() {
         glGenVertexArrays(1, &vertexArray);
         glGenBuffers(1, &vertexBuffer);
@@ -338,6 +355,11 @@ namespace skyline::gpu::gl {
         glDisable(GL_STENCIL_TEST);
         glDisable(GL_CULL_FACE);
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+
+        auto clipControl{GetClipControl()};
+        if (clipControl)
+            clipControl(command.flipY ? ClipUpperLeft : ClipLowerLeft, ClipZeroToOne);
+        glDepthRangef(command.minDepth, command.maxDepth);
 
         glUseProgram(program);
         glBindVertexArray(vertexArray);
@@ -409,6 +431,9 @@ namespace skyline::gpu::gl {
             TraceDraw(command, "inside glDrawArraysInstanced");
             glDrawArraysInstanced(command.mode, 0, static_cast<GLsizei>(command.count), static_cast<GLsizei>(command.instanceCount));
         }
+
+        if (clipControl)
+            clipControl(ClipLowerLeft, ClipNegativeOneToOne); // The rest of the backend (the gallery, the blits) draws with the default clip space
 
         TraceDraw(command, "checking for errors (glGetError waits for the driver)");
         if (auto error{glGetError()}; error != GL_NO_ERROR) {

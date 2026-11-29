@@ -58,6 +58,9 @@ namespace skyline::gpu::gl {
         const std::array<engine::VertexStream, engine::VertexStreamCount> &vertexStreams;
         const engine::IndexBuffer &indexBuffer;
         const engine::ConstantBufferSelector &constantBufferSelector;
+        const engine::Viewport &viewport0;
+        const engine::WindowOrigin &windowOrigin;
+        const u32 &viewportScaleOffsetEnable;
     };
 
     class GlMaxwell3D final : public IMaxwell3DBackend {

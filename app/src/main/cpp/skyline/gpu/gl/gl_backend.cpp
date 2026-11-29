@@ -286,11 +286,50 @@ namespace skyline::gpu::gl {
             return;
         }
 
-        // The viewport of the draw isn't translated yet (phase 5), the draw covers the surface clip
-        command->viewportX = static_cast<i32>(registers.surfaceClip.horizontal.x);
-        command->viewportY = static_cast<i32>(registers.surfaceClip.vertical.y);
-        command->viewportWidth = static_cast<i32>(registers.surfaceClip.horizontal.width);
-        command->viewportHeight = static_cast<i32>(registers.surfaceClip.vertical.height);
+        // The viewport, converted the way the Vulkan interconnect does (see ConvertViewport): the guest uses an origin at the lower left and the Vulkan viewport is flipped to match, which is a negative height
+        {
+            const auto &viewport{registers.viewport0};
+            float x, y, width, height;
+            command->minDepth = 0.0f;
+            command->maxDepth = 1.0f;
+            if (!registers.viewportScaleOffsetEnable || viewport.scaleX == 0.0f || viewport.scaleY == 0.0f) {
+                x = static_cast<float>(registers.surfaceClip.horizontal.x);
+                y = static_cast<float>(registers.surfaceClip.vertical.y);
+                width = registers.surfaceClip.horizontal.width ? static_cast<float>(registers.surfaceClip.horizontal.width) : 1.0f;
+                height = registers.surfaceClip.vertical.height ? static_cast<float>(registers.surfaceClip.vertical.height) : 1.0f;
+            } else {
+                x = viewport.offsetX - viewport.scaleX;
+                width = viewport.scaleX * 2.0f;
+                y = viewport.offsetY - viewport.scaleY;
+                height = viewport.scaleY * 2.0f;
+
+                using CoordinateSwizzle = engine::Viewport::CoordinateSwizzle;
+                if ((viewport.swizzle.y == CoordinateSwizzle::NegY) != (registers.windowOrigin.lowerLeft != 0)) {
+                    y += height;
+                    height = -height;
+                }
+
+                command->minDepth = std::clamp(registers.viewportClip0.minZ, 0.0f, 1.0f);
+                command->maxDepth = std::clamp(registers.viewportClip0.maxZ, 0.0f, 1.0f);
+                if (viewport.scaleZ < 0.0f)
+                    std::swap(command->minDepth, command->maxDepth);
+            }
+
+            // OpenGL ES can't have a negative height: the rows are the same ones and the flip is done by the clip control
+            command->flipY = height < 0.0f;
+            if (height < 0.0f) {
+                y += height;
+                height = -height;
+            }
+            if (width < 0.0f) {
+                x += width;
+                width = -width;
+            }
+            command->viewportX = static_cast<i32>(std::lround(x));
+            command->viewportY = static_cast<i32>(std::lround(y));
+            command->viewportWidth = static_cast<i32>(std::lround(width));
+            command->viewportHeight = static_cast<i32>(std::lround(height));
+        }
 
         // The vertex attributes. The ones whose vertex stream isn't set up read nothing (they stay disabled)
         std::array<bool, DrawVertexStreamCount> streamUsed{};
