@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: MPL-2.0
+
+#pragma once
+
+#include <array>
+#include <atomic>
+#include <memory>
+#include <vector>
+#include <common.h>
+#include <gpu/texture/texture.h>
+#include "gl_command_queue.h"
+
+namespace skyline::gpu::interconnect::maxwell3d {
+    struct PackedPipelineState;
+}
+
+namespace skyline::gpu::gl {
+    constexpr size_t DrawVertexStreamCount{16}; //!< Same as engine::VertexStreamCount
+    constexpr size_t DrawVertexAttributeCount{32}; //!< Same as engine::VertexAttributeCount
+    constexpr size_t DrawMaxUniformBindings{84}; //!< The uniform buffer bindings the OpenGL ES driver of the first test device has (GL_MAX_UNIFORM_BUFFER_BINDINGS), what is past this is skipped
+    constexpr size_t DrawUniformBlockSize{65536}; //!< The size of the uniform blocks that the shader compiler declares (the biggest constant buffer of the guest), the buffers are always this big so a block is never bigger than its buffer
+
+    /**
+     * @brief What the OpenGL ES backend needs to know about the pipeline that the Vulkan interconnect chose for a draw (the pipeline is chosen by the Vulkan interconnect, the OpenGL ES backend runs
+     *        after it for the same draw): the id of the pipeline and how the vertex attributes and the vertex streams are laid out
+     * @note The Vulkan interconnect writes it right before the Vulkan draw and the OpenGL ES backend reads it right after, on the same thread (the thread of the guest GPU)
+     */
+    struct GlPipelineLayout {
+        struct Attribute {
+            bool active{}; //!< If the attribute has a source (a vertex stream)
+            u8 stream{};
+            u16 offset{};
+            u8 componentBitWidths{}; //!< The value of engine::VertexAttribute::ComponentBitWidths
+            u8 numericalType{}; //!< The value of engine::VertexAttribute::NumericalType
+            bool swapRAndB{};
+        };
+
+        struct Stream {
+            bool enabled{};
+            bool instanced{}; //!< If it advances once per instance (every 'divisor' instances) and not once per vertex
+            u32 divisor{};
+        };
+
+        u64 pipelineId{}; //!< 0 if the draw has no pipeline
+        std::array<Attribute, DrawVertexAttributeCount> attributes;
+        std::array<Stream, DrawVertexStreamCount> streams;
+    };
+
+    /**
+     * @brief Called by the Vulkan interconnect after it chose the pipeline of a draw, 'packed' is the state of that pipeline (nullptr if the draw has no pipeline)
+     */
+    void PublishPipelineLayout(u64 pipelineId, const interconnect::maxwell3d::PackedPipelineState *packed);
+
+    /**
+     * @return The layout that was published by the last draw of the Vulkan interconnect on this thread
+     */
+    const GlPipelineLayout &GetPublishedPipelineLayout();
+
+    /**
+     * @brief Why the OpenGL ES backend couldn't run a draw, counted and written to the log with the draws that ran (so what is missing shows up in the first test)
+     */
+    class GlDrawStats {
+      private:
+        std::atomic<i64> lastReportMs{};
+
+      public:
+        std::atomic<u64> queued{}, executed{}, glErrors{};
+        std::atomic<u64> noPipeline{}, noProgram{}, noColorTarget{}, unsupportedTopology{}, transformFeedback{}, unsupportedAttribute{}, unmappedMemory{}, tooLarge{};
+        std::atomic<u64> uniformBuffersPast{};
+
+        static GlDrawStats &Get();
+
+        /**
+         * @brief Writes the counters to the log if 5 seconds passed since the last report (they aren't reset: the numbers are the totals since the start)
+         */
+        void Report();
+    };
+
+    /**
+     * @brief A vertex attribute of a draw, in the terms of OpenGL ES
+     */
+    struct GlVertexAttribute {
+        bool enabled{};
+        bool integer{}; //!< Uses glVertexAttribIFormat (the shader reads an integer)
+        bool normalized{};
+        u8 stream{};
+        u8 size{}; //!< The amount of components (1 to 4)
+        u16 offset{};
+        u32 type{}; //!< A GLenum
+    };
+
+    struct GlVertexStream {
+        bool enabled{};
+        u32 dataOffset{}; //!< Where the data of the stream starts in 'GlDrawCommand::vertexData'
+        u32 stride{};
+        u32 divisor{}; //!< 0 advances per vertex
+    };
+
+    struct GlUniformData {
+        u32 binding;
+        std::shared_ptr<const std::vector<u8>> data; //!< The contents of the constant buffer when the draw was recorded (the same pointer for the same contents)
+    };
+
+    /**
+     * @brief A draw with everything it reads from the guest already copied: the commands of the OpenGL ES backend run when a frame is presented, so the guest memory can't be read then (it changed)
+     */
+    struct GlDrawCommand {
+        u64 pipelineId{};
+        GuestTexture colorTarget{};
+        i32 viewportX{}, viewportY{}, viewportWidth{}, viewportHeight{};
+        u32 mode{}; //!< A GLenum
+        bool indexed{};
+        u32 indexType{}; //!< A GLenum
+        u32 count{};
+        u32 instanceCount{};
+        i32 baseVertex{}; //!< Added to every index (negative: the vertex data starts at the lowest index that the draw uses)
+        std::vector<u8> vertexData; //!< The vertices that the draw reads of every stream, one after the other
+        std::vector<u8> indexData;
+        std::array<GlVertexAttribute, DrawVertexAttributeCount> attributes;
+        std::array<GlVertexStream, DrawVertexStreamCount> streams;
+        std::vector<GlUniformData> uniforms;
+    };
+
+    /**
+     * @return If the vertex attribute of the guest can be given to OpenGL ES (the unsupported ones are the ones that have no OpenGL ES vertex format)
+     */
+    bool MakeVertexAttribute(const GlPipelineLayout::Attribute &source, GlVertexAttribute &attribute);
+
+    /**
+     * @return The bytes of one vertex of an attribute (the end of the last attribute of a vertex says how much of a vertex is read)
+     */
+    u32 VertexAttributeBytes(const GlPipelineLayout::Attribute &source);
+
+    /**
+     * @return The OpenGL ES primitive mode of a topology of the guest (the value of engine::DrawTopology), 0xFFFFFFFF if there isn't one
+     */
+    u32 ToGlPrimitiveMode(u32 topology);
+
+    /**
+     * @brief The OpenGL ES objects that draws use (a vertex array, the buffers that the data of a draw is streamed through and the uniform buffers)
+     * @note Every function **must** be called with the OpenGL ES context current on the calling thread
+     */
+    class GlDrawResources {
+      private:
+        u32 vertexArray{}, vertexBuffer{}, indexBuffer{};
+        std::array<u32, DrawMaxUniformBindings> uniformBuffers{};
+        std::array<std::shared_ptr<const std::vector<u8>>, DrawMaxUniformBindings> uploaded; //!< What each uniform buffer holds (so the same contents aren't uploaded again)
+        u32 loggedErrors{};
+
+      public:
+        GlDrawResources();
+
+        ~GlDrawResources();
+
+        GlDrawResources(const GlDrawResources &) = delete;
+
+        GlDrawResources &operator=(const GlDrawResources &) = delete;
+
+        /**
+         * @brief Runs a draw: binds the program, the render target, the vertex and index data and the constant buffers, and draws
+         * @note The state of the fixed function parts of the pipeline (blend, depth, culling, scissor) is NOT translated yet (phase 5): the draw uses no blending, no depth test, no culling and no scissor
+         */
+        void Execute(GlRenderContext &context, const GlDrawCommand &command);
+    };
+}

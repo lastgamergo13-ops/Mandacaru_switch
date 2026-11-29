@@ -266,11 +266,14 @@ namespace skyline::gpu::interconnect::maxwell3d {
             if (gl::GlShaderTest::Get().IsEnabled()) {
                 // The OpenGL ES backend makes GLSL ES from the SPIR-V of the same program (SPIRV-Cross), the stages of the pipeline are compiled and linked by the driver (see gl::GlShaderTest)
                 auto glStage{shaderStages[i - (i >= 1 ? 1 : 0)].stage};
+                u32 glGuestStage{static_cast<u32>(i - (i >= 1 ? 1 : 0))}; // The same index as the stage has in 'shaderStages' (the value of engine::ShaderStage), it's what BindConstantBuffer uses
                 try {
-                    glStages.push_back({glStage, packedState.shaderHashes[i], gl::ConvertSpirvToGlslEs(gpu.shader->EmitSpirvForGl(runtimeInfo, programs[i], glSpirvBindings), glBindings), {}});
+                    std::vector<gl::GlUniformBufferBinding> glUniformBuffers;
+                    auto glSource{gl::ConvertSpirvToGlslEs(gpu.shader->EmitSpirvForGl(runtimeInfo, programs[i], glSpirvBindings), glBindings, &glUniformBuffers)};
+                    glStages.push_back({glStage, packedState.shaderHashes[i], std::move(glSource), {}, glGuestStage, std::move(glUniformBuffers)});
                 } catch (const std::exception &e) {
                     // A shader that can't be converted is a result of this test, it must not stop the pipeline that Vulkan is making
-                    glStages.push_back({glStage, packedState.shaderHashes[i], {}, e.what()});
+                    glStages.push_back({glStage, packedState.shaderHashes[i], {}, e.what(), glGuestStage, {}});
                 }
             }
 

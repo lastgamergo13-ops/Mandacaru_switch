@@ -11,7 +11,7 @@ namespace skyline::gpu::gl {
         /**
          * @brief Gives the resources of a kind the next bindings of that kind, keeping the order of their original bindings
          */
-        void Rebind(spirv_cross::CompilerGLSL &compiler, const spirv_cross::SmallVector<spirv_cross::Resource> &resources, u32 &counter) {
+        void Rebind(spirv_cross::CompilerGLSL &compiler, const spirv_cross::SmallVector<spirv_cross::Resource> &resources, u32 &counter, std::vector<GlUniformBufferBinding> *uniformBuffers = nullptr) {
             std::vector<const spirv_cross::Resource *> sorted;
             for (const auto &resource : resources)
                 sorted.push_back(&resource);
@@ -22,12 +22,24 @@ namespace skyline::gpu::gl {
 
             for (const auto *resource : sorted) {
                 compiler.unset_decoration(resource->id, spv::DecorationDescriptorSet);
-                compiler.set_decoration(resource->id, spv::DecorationBinding, counter++);
+                u32 binding{counter++};
+                compiler.set_decoration(resource->id, spv::DecorationBinding, binding);
+
+                if (uniformBuffers) {
+                    // The variable of a constant buffer is named "c<index>_<type>_<bits>" by the shader compiler (see DefineConstBuffers)
+                    const std::string &name{compiler.get_name(resource->id)};
+                    if (name.size() > 1 && name[0] == 'c' && name[1] >= '0' && name[1] <= '9') {
+                        u32 index{};
+                        for (size_t i{1}; i < name.size() && name[i] >= '0' && name[i] <= '9'; i++)
+                            index = index * 10 + static_cast<u32>(name[i] - '0');
+                        uniformBuffers->push_back({index, binding});
+                    }
+                }
             }
         }
     }
 
-    std::string ConvertSpirvToGlslEs(const std::vector<u32> &spirv, Shader::Backend::Bindings &bindings) {
+    std::string ConvertSpirvToGlslEs(const std::vector<u32> &spirv, Shader::Backend::Bindings &bindings, std::vector<GlUniformBufferBinding> *uniformBuffers) {
         try {
             spirv_cross::CompilerGLSL compiler{spirv.data(), spirv.size()};
 
@@ -46,7 +58,7 @@ namespace skyline::gpu::gl {
 
             // Vulkan shaders have images and samplers combined already (the compiler makes combined image samplers), a shader with them separated would need build_combined_image_samplers()
             auto resources{compiler.get_shader_resources()};
-            Rebind(compiler, resources.uniform_buffers, bindings.uniform_buffer);
+            Rebind(compiler, resources.uniform_buffers, bindings.uniform_buffer, uniformBuffers);
             Rebind(compiler, resources.storage_buffers, bindings.storage_buffer);
             Rebind(compiler, resources.sampled_images, bindings.texture);
             Rebind(compiler, resources.storage_images, bindings.image);

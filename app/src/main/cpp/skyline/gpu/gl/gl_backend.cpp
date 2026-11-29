@@ -15,6 +15,8 @@
 #include "gl_command_queue.h"
 #include "gl_texture_cache.h"
 #include "gl_render_target_cache.h"
+#include "gl_shader_test.h"
+#include "gl_draw.h"
 #include "gl_backend.h"
 
 namespace skyline::gpu::gl {
@@ -41,18 +43,141 @@ namespace skyline::gpu::gl {
                take(constantBufferLoads), take(constantBufferWords));
     }
 
+    bool GlMaxwell3D::ReadGuest(u64 address, size_t size, u8 *out) {
+        if (!size)
+            return true;
+
+        auto mappings{channelCtx.asCtx->gmmu.TranslateRange(address, size)};
+        size_t copied{};
+        for (const auto &mapping : mappings) {
+            if (mapping.data() == nullptr)
+                return false;
+
+            size_t chunk{std::min<size_t>(mapping.size(), size - copied)};
+            std::memcpy(out + copied, mapping.data(), chunk);
+            copied += chunk;
+        }
+        return copied == size;
+    }
+
     void GlMaxwell3D::LoadConstantBuffer(span<u32> data, u32 offset) {
         auto &stats{GlStats::Get()};
         stats.constantBufferLoads++;
         stats.constantBufferWords += data.size();
         stats.Tick();
+
+        // The guest writes into the constant buffer that the selector points to. The writes go to a copy of the constant buffer (made from the guest memory the first time) because the draws that
+        // follow have to see them, and the Vulkan interconnect may be keeping them out of the guest memory
+        u64 address{u64{registers.constantBufferSelector.address}};
+        size_t bytes{data.size_bytes()};
+        if (!address || !bytes || static_cast<size_t>(offset) + bytes > DrawUniformBlockSize)
+            return;
+
+        auto image{constantBufferImages.find(address)};
+        if (image == constantBufferImages.end()) {
+            if (constantBufferImages.size() >= 512)
+                constantBufferImages.clear(); // The ones that are still bound are made again the next time they're written
+
+            size_t size{std::clamp<size_t>(std::max<size_t>(registers.constantBufferSelector.size, offset + bytes), 16, DrawUniformBlockSize)};
+            std::vector<u8> contents(size);
+            while (size >= 16 && !ReadGuest(address, size, contents.data()))
+                size /= 2; // The selector size is often the default (64 KB) and bigger than the mapping
+            if (size < 16)
+                std::fill(contents.begin(), contents.end(), 0);
+            image = constantBufferImages.emplace(address, std::move(contents)).first;
+        }
+
+        auto &contents{image->second};
+        if (contents.size() < offset + bytes)
+            contents.resize(offset + bytes);
+        std::memcpy(contents.data() + offset, data.data(), bytes);
     }
 
     void GlMaxwell3D::BindConstantBuffer(ShaderStage stage, u32 index, bool enable) {
         GlStats::Get().Tick();
+
+        auto stageIndex{static_cast<size_t>(stage)};
+        if (stageIndex >= engine::ShaderStageCount || index >= engine::ShaderStageConstantBufferCount)
+            return;
+
+        auto &bound{boundConstantBuffers[stageIndex][index]};
+        if (enable)
+            bound = {true, u64{registers.constantBufferSelector.address}, static_cast<u32>(registers.constantBufferSelector.size)};
+        else
+            bound = {};
+    }
+
+    std::shared_ptr<const std::vector<u8>> GlMaxwell3D::CaptureConstantBuffer(u32 stage, u32 index) {
+        const auto &bound{boundConstantBuffers[stage][index]};
+        if (!bound.bound || !bound.address)
+            return nullptr;
+
+        std::vector<u8> contents;
+        if (auto image{constantBufferImages.find(bound.address)}; image != constantBufferImages.end()) {
+            contents = image->second;
+        } else {
+            size_t size{std::clamp<size_t>(bound.size ? bound.size : DrawUniformBlockSize, 16, DrawUniformBlockSize)};
+            contents.resize(size);
+            while (size >= 16 && !ReadGuest(bound.address, size, contents.data()))
+                size /= 2; // The size of the selector is often more than what is mapped
+            if (size < 16)
+                return nullptr;
+            contents.resize(size);
+        }
+
+        auto &last{capturedConstantBuffers[stage][index]};
+        if (last && *last == contents)
+            return last;
+
+        last = std::make_shared<const std::vector<u8>>(std::move(contents));
+        return last;
     }
 
     void GlMaxwell3D::DisableQuickConstantBufferBind() {}
+
+    bool GlMaxwell3D::MakeColorTargetGuest(u32 targetIndex, GuestTexture &guest) {
+        const auto &target{registers.colorTargets[registers.ctSelect[targetIndex]]};
+        if (target.format == engine::ColorTarget::Format::Disabled)
+            return false;
+
+        {
+            auto packed{std::make_unique<gpu::interconnect::maxwell3d::PackedPipelineState>()};
+            packed->SetColorRenderTargetFormat(0, target.format);
+            guest.format = packed->GetColorRenderTargetFormat(0);
+        }
+        guest.aspect = vk::ImageAspectFlagBits::eColor;
+        guest.baseArrayLayer = target.layerOffset;
+
+        bool thirdDimensionDefinesArraySize{target.memory.thirdDimensionControl == engine::TargetMemory::ThirdDimensionControl::ThirdDimensionDefinesArraySize};
+        guest.layerCount = thirdDimensionDefinesArraySize ? target.thirdDimension : 1;
+        guest.viewType = target.thirdDimension > 1 ? vk::ImageViewType::e2DArray : vk::ImageViewType::e2D;
+
+        u32 depth{thirdDimensionDefinesArraySize ? 1U : target.thirdDimension};
+        if (target.memory.layout == engine::TargetMemory::Layout::Pitch) {
+            guest.dimensions = texture::Dimensions{target.width / guest.format->bpb, target.height, depth};
+            guest.tileConfig = texture::TileConfig{.mode = texture::TileMode::Pitch, .pitch = target.width};
+        } else {
+            guest.dimensions = texture::Dimensions{target.width, target.height, depth};
+            guest.tileConfig = texture::TileConfig{.mode = texture::TileMode::Block, .blockHeight = target.memory.BlockHeight(), .blockDepth = target.memory.BlockDepth()};
+        }
+        guest.layerStride = (guest.baseArrayLayer > 1 || guest.layerCount > 1) ? target.ArrayPitch() : 0;
+
+        auto mappings{channelCtx.asCtx->gmmu.TranslateRange(target.offset, guest.GetSize())};
+        guest.mappings.assign(mappings.begin(), mappings.end());
+        if (!guest.MappingsValid())
+            return false;
+
+        if (guest.tileConfig.mode == texture::TileMode::Block) {
+            // The dimensions of a render target are aligned to the block linear layout and the surface clip has the unaligned ones, the texture is created with the unaligned ones when the layout is the same
+            u32 underlyingLayerSize{guest.CalculateLayerSize()};
+            texture::Dimensions underlyingDimensions{guest.dimensions};
+            guest.dimensions = texture::Dimensions{static_cast<u32>(registers.surfaceClip.horizontal.width + registers.surfaceClip.horizontal.x), static_cast<u32>(registers.surfaceClip.vertical.height + registers.surfaceClip.vertical.y), guest.dimensions.depth};
+            if (guest.CalculateLayerSize() != underlyingLayerSize)
+                guest.dimensions = underlyingDimensions;
+        }
+
+        return true;
+    }
 
     void GlMaxwell3D::Clear(ClearSurface &clearSurface) {
         auto &stats{GlStats::Get()};
@@ -90,46 +215,9 @@ namespace skyline::gpu::gl {
             return;
 
         // The render target that the clear is for, described the way the Vulkan interconnect does (see ColorRenderTargetState::Flush)
-        const auto &target{registers.colorTargets[registers.ctSelect[clearSurface.mrtSelect]]};
-        if (target.format == engine::ColorTarget::Format::Disabled)
-            return;
-
         GuestTexture guest{};
-        {
-            auto packed{std::make_unique<gpu::interconnect::maxwell3d::PackedPipelineState>()};
-            packed->SetColorRenderTargetFormat(0, target.format);
-            guest.format = packed->GetColorRenderTargetFormat(0);
-        }
-        guest.aspect = vk::ImageAspectFlagBits::eColor;
-        guest.baseArrayLayer = target.layerOffset;
-
-        bool thirdDimensionDefinesArraySize{target.memory.thirdDimensionControl == engine::TargetMemory::ThirdDimensionControl::ThirdDimensionDefinesArraySize};
-        guest.layerCount = thirdDimensionDefinesArraySize ? target.thirdDimension : 1;
-        guest.viewType = target.thirdDimension > 1 ? vk::ImageViewType::e2DArray : vk::ImageViewType::e2D;
-
-        u32 depth{thirdDimensionDefinesArraySize ? 1U : target.thirdDimension};
-        if (target.memory.layout == engine::TargetMemory::Layout::Pitch) {
-            guest.dimensions = texture::Dimensions{target.width / guest.format->bpb, target.height, depth};
-            guest.tileConfig = texture::TileConfig{.mode = texture::TileMode::Pitch, .pitch = target.width};
-        } else {
-            guest.dimensions = texture::Dimensions{target.width, target.height, depth};
-            guest.tileConfig = texture::TileConfig{.mode = texture::TileMode::Block, .blockHeight = target.memory.BlockHeight(), .blockDepth = target.memory.BlockDepth()};
-        }
-        guest.layerStride = (guest.baseArrayLayer > 1 || guest.layerCount > 1) ? target.ArrayPitch() : 0;
-
-        auto mappings{channelCtx.asCtx->gmmu.TranslateRange(target.offset, guest.GetSize())};
-        guest.mappings.assign(mappings.begin(), mappings.end());
-        if (!guest.MappingsValid())
+        if (!MakeColorTargetGuest(clearSurface.mrtSelect, guest))
             return;
-
-        if (guest.tileConfig.mode == texture::TileMode::Block) {
-            // The dimensions of a render target are aligned to the block linear layout and the surface clip has the unaligned ones, the texture is created with the unaligned ones when the layout is the same
-            u32 underlyingLayerSize{guest.CalculateLayerSize()};
-            texture::Dimensions underlyingDimensions{guest.dimensions};
-            guest.dimensions = texture::Dimensions{static_cast<u32>(registers.surfaceClip.horizontal.width + registers.surfaceClip.horizontal.x), static_cast<u32>(registers.surfaceClip.vertical.height + registers.surfaceClip.vertical.y), guest.dimensions.depth};
-            if (guest.CalculateLayerSize() != underlyingLayerSize)
-                guest.dimensions = underlyingDimensions;
-        }
 
         std::array<float, 4> color;
         std::memcpy(color.data(), registers.colorClearValue.data(), sizeof(color));
@@ -165,6 +253,200 @@ namespace skyline::gpu::gl {
         if (transformFeedbackEnable)
             stats.transformFeedbackDraws++;
         stats.Tick();
+
+        RecordDraw(topology, transformFeedbackEnable, indexed, count, first, instanceCount, vertexOffset, firstInstance, hostIndices);
+    }
+
+    void GlMaxwell3D::RecordDraw(DrawTopology topology, bool transformFeedbackEnable, bool indexed, u32 count, u32 first, u32 instanceCount, u32 vertexOffset, u32 firstInstance, span<u32> hostIndices) {
+        auto &drawStats{GlDrawStats::Get()};
+        drawStats.queued++;
+
+        // The Vulkan interconnect chose the pipeline for this draw right before (see PublishPipelineLayout)
+        const GlPipelineLayout &layout{GetPublishedPipelineLayout()};
+        if (!layout.pipelineId) {
+            drawStats.noPipeline++;
+            return;
+        }
+        if (transformFeedbackEnable) {
+            drawStats.transformFeedback++;
+            return;
+        }
+
+        u32 mode{ToGlPrimitiveMode(static_cast<u32>(topology))};
+        if (mode == 0xFFFFFFFFU) {
+            drawStats.unsupportedTopology++;
+            return;
+        }
+
+        auto command{std::make_shared<GlDrawCommand>()};
+        command->pipelineId = layout.pipelineId;
+        command->mode = mode;
+        if (!MakeColorTargetGuest(0, command->colorTarget)) {
+            drawStats.noColorTarget++; // A draw that only writes depth, or one to a render target that isn't mapped (depth render targets aren't handled yet)
+            return;
+        }
+
+        // The viewport of the draw isn't translated yet (phase 5), the draw covers the surface clip
+        command->viewportX = static_cast<i32>(registers.surfaceClip.horizontal.x);
+        command->viewportY = static_cast<i32>(registers.surfaceClip.vertical.y);
+        command->viewportWidth = static_cast<i32>(registers.surfaceClip.horizontal.width);
+        command->viewportHeight = static_cast<i32>(registers.surfaceClip.vertical.height);
+
+        // The vertex attributes. The ones whose vertex stream isn't set up read nothing (they stay disabled)
+        std::array<bool, DrawVertexStreamCount> streamUsed{};
+        std::array<u32, DrawVertexStreamCount> streamEnd{}; //!< The end of the last attribute of a vertex of the stream (bytes from the start of the vertex)
+        for (size_t i{}; i < DrawVertexAttributeCount; i++) {
+            if (!MakeVertexAttribute(layout.attributes[i], command->attributes[i])) {
+                drawStats.unsupportedAttribute++;
+                return;
+            }
+
+            auto &attribute{command->attributes[i]};
+            if (!attribute.enabled)
+                continue;
+
+            if (attribute.stream >= DrawVertexStreamCount) {
+                attribute = {};
+                continue;
+            }
+
+            const auto &guestStream{registers.vertexStreams[attribute.stream]};
+            if (!layout.streams[attribute.stream].enabled || !guestStream.format.enable || u64{guestStream.location} == 0) {
+                attribute = {};
+                continue;
+            }
+
+            streamUsed[attribute.stream] = true;
+            streamEnd[attribute.stream] = std::max(streamEnd[attribute.stream], static_cast<u32>(attribute.offset) + VertexAttributeBytes(layout.attributes[i]));
+        }
+
+        // The indices: they are copied (the data of the draw has to be the one of this moment) and they say which vertices the draw reads
+        i64 firstVertexElement{static_cast<i64>(first)};
+        u64 vertexElementCount{count};
+        if (indexed) {
+            u32 indexSize;
+            u32 indexCount{count};
+            u32 firstIndex{first};
+            if (!hostIndices.empty()) {
+                indexSize = sizeof(u32);
+                indexCount = static_cast<u32>(hostIndices.size());
+                firstIndex = 0;
+                command->indexData.resize(hostIndices.size_bytes());
+                std::memcpy(command->indexData.data(), hostIndices.data(), hostIndices.size_bytes());
+            } else {
+                switch (registers.indexBuffer.indexSize) {
+                    case engine::IndexBuffer::IndexSize::OneByte:
+                        indexSize = 1;
+                        break;
+                    case engine::IndexBuffer::IndexSize::TwoBytes:
+                        indexSize = 2;
+                        break;
+                    default:
+                        indexSize = 4;
+                        break;
+                }
+
+                if (static_cast<u64>(indexCount) * indexSize > 64 * 1024 * 1024) {
+                    drawStats.tooLarge++;
+                    return;
+                }
+
+                command->indexData.resize(static_cast<size_t>(indexCount) * indexSize);
+                if (!ReadGuest(u64{registers.indexBuffer.address} + static_cast<u64>(firstIndex) * indexSize, command->indexData.size(), command->indexData.data())) {
+                    drawStats.unmappedMemory++;
+                    return;
+                }
+            }
+
+            command->indexed = true;
+            command->indexType = indexSize == 1 ? GL_UNSIGNED_BYTE : indexSize == 2 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT;
+            command->count = indexCount;
+
+            u32 minIndex{0xFFFFFFFFU}, maxIndex{};
+            auto scan{[&]<typename T>() {
+                const u8 *data{command->indexData.data()};
+                for (u32 i{}; i < indexCount; i++) {
+                    T value;
+                    std::memcpy(&value, data + static_cast<size_t>(i) * sizeof(T), sizeof(T));
+                    minIndex = std::min<u32>(minIndex, value);
+                    maxIndex = std::max<u32>(maxIndex, value);
+                }
+            }};
+            if (indexSize == 1)
+                scan.operator()<u8>();
+            else if (indexSize == 2)
+                scan.operator()<u16>();
+            else
+                scan.operator()<u32>();
+
+            if (!indexCount) {
+                minIndex = 0;
+                maxIndex = 0;
+            }
+
+            // The vertex data starts at the lowest index of the draw (the indices are relative to the vertex offset of the draw), the base vertex of the draw moves the indices to it
+            firstVertexElement = static_cast<i64>(static_cast<i32>(vertexOffset)) + minIndex;
+            vertexElementCount = static_cast<u64>(maxIndex - minIndex) + 1;
+            command->baseVertex = -static_cast<i32>(minIndex);
+        } else {
+            command->count = count;
+        }
+        command->instanceCount = instanceCount;
+
+        // The vertices of every stream that is used: the ones the draw reads, from the guest memory as it is now
+        constexpr size_t MaxVertexData{64 * 1024 * 1024};
+        for (u32 i{}; i < DrawVertexStreamCount; i++) {
+            if (!streamUsed[i])
+                continue;
+
+            const auto &guestStream{registers.vertexStreams[i]};
+            u32 stride{guestStream.format.stride};
+            bool instanced{layout.streams[i].instanced};
+            u32 divisor{instanced ? std::max<u32>(layout.streams[i].divisor, 1) : 0};
+
+            i64 startElement;
+            u64 elementCount;
+            if (instanced) {
+                startElement = static_cast<i64>(firstInstance / divisor);
+                elementCount = (static_cast<u64>(firstInstance % divisor) + instanceCount + divisor - 1) / divisor; // The elements that the instances 'firstInstance' to 'firstInstance + instanceCount' read
+            } else {
+                startElement = firstVertexElement;
+                elementCount = vertexElementCount;
+            }
+            if (startElement < 0) {
+                drawStats.unmappedMemory++;
+                return;
+            }
+
+            u64 bytes{stride ? (elementCount - 1) * stride + std::max<u32>(streamEnd[i], stride) : streamEnd[i]}; // A stride of 0 gives every vertex the same data
+            if (!elementCount || command->vertexData.size() + bytes + 32 > MaxVertexData) {
+                drawStats.tooLarge++;
+                return;
+            }
+
+            size_t dataOffset{(command->vertexData.size() + 15) & ~static_cast<size_t>(15)};
+            command->vertexData.resize(dataOffset + bytes + 16, 0); // The 16 bytes at the end are zeros: the last vertex can be read past the end of its stride
+            u64 address{u64{guestStream.location} + static_cast<u64>(startElement) * stride};
+            if (!ReadGuest(address, bytes, command->vertexData.data() + dataOffset)) {
+                drawStats.unmappedMemory++;
+                return;
+            }
+
+            command->streams[i] = {true, static_cast<u32>(dataOffset), stride, divisor};
+        }
+
+        // The constant buffers that the shaders of the pipeline read, with the contents they have now
+        if (auto uniformBuffers{GlShaderTest::Get().GetUniformBuffers(layout.pipelineId)}) {
+            for (const auto &uniform : *uniformBuffers) {
+                if (uniform.stage >= engine::ShaderStageCount || uniform.constantBuffer >= engine::ShaderStageConstantBufferCount)
+                    continue;
+                command->uniforms.push_back({uniform.binding, CaptureConstantBuffer(uniform.stage, uniform.constantBuffer)});
+            }
+        }
+
+        GlCommandQueue::Get().Push([command = std::move(command)](GlRenderContext &context) {
+            context.draws.Execute(context, *command);
+        });
     }
 
     void GlMaxwell3D::DrawIndirect(DrawTopology topology, bool transformFeedbackEnable, bool indexed, span<u8> indirectBuffer, u32 count, u32 stride) {

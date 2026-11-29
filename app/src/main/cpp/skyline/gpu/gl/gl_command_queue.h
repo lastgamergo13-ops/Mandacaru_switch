@@ -10,6 +10,7 @@
 namespace skyline::gpu::gl {
     class GlRenderTargetCache;
     class GlTextureCache;
+    class GlDrawResources;
 
     /**
      * @brief What a command that runs on the OpenGL ES thread can use
@@ -17,6 +18,7 @@ namespace skyline::gpu::gl {
     struct GlRenderContext {
         GlRenderTargetCache &renderTargets;
         GlTextureCache &textures; //!< The textures that the guest CPU writes (uploaded from the guest memory)
+        GlDrawResources &draws; //!< The vertex array, the streaming buffers and the uniform buffers that draws use
     };
 
     /**

@@ -9,6 +9,8 @@
 #include "common/utils.h"
 #include "maxwell_3d.h"
 #include <gpu/breadcrumbs.h>
+#include <gpu/gl/gl_draw.h>
+#include <gpu/gl/gl_shader_test.h>
 #include "common.h"
 
 namespace skyline::gpu::interconnect::maxwell3d {
@@ -310,6 +312,12 @@ namespace skyline::gpu::interconnect::maxwell3d {
         PrepareDraw(builder, topology, indexed && !hostIndexed, false, first, count, srcStageMask, dstStageMask);
         if (auto *drawPipeline{activeState.GetPipeline()})
             Breadcrumbs::Get().SetDrawShaders(breadcrumbDrawSlot, drawPipeline->sourcePackedState.shaderHashes);
+
+        // The OpenGL ES backend draws right after this (see TeeMaxwell3D) and needs to know the pipeline and how its vertices are laid out
+        if (gl::GlShaderTest::Get().IsEnabled()) {
+            auto *glPipeline{activeState.GetPipeline()};
+            gl::PublishPipelineLayout(glPipeline ? glPipeline->glPipelineId : 0, glPipeline ? &glPipeline->sourcePackedState : nullptr);
+        }
 
         if (hostIndexed) {
             // Upload the CPU-supplied indices to the megabuffer and bind them as a 32-bit index buffer, this mirrors the quad conversion path below

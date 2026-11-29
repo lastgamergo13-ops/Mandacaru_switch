@@ -5,7 +5,10 @@
 #include <atomic>
 #include <memory>
 #include <array>
+#include <map>
+#include <vector>
 #include <gpu/backend/backend_interfaces.h>
+#include "gl_draw.h"
 
 namespace skyline::soc::gm20b {
     struct ChannelContext;
@@ -52,12 +55,50 @@ namespace skyline::gpu::gl {
         const engine::Scissor &scissor0;
         const engine::ViewportClip &viewportClip0;
         const std::array<u32, 4> &colorClearValue;
+        const std::array<engine::VertexStream, engine::VertexStreamCount> &vertexStreams;
+        const engine::IndexBuffer &indexBuffer;
+        const engine::ConstantBufferSelector &constantBufferSelector;
     };
 
     class GlMaxwell3D final : public IMaxwell3DBackend {
       private:
+        /**
+         * @brief A constant buffer that the guest bound to a shader stage (the address and the size of the selector when it was bound)
+         */
+        struct BoundConstantBuffer {
+            bool bound{};
+            u64 address{};
+            u32 size{};
+        };
+
         soc::gm20b::ChannelContext &channelCtx;
         GlMaxwell3DRegisters registers;
+        std::array<std::array<BoundConstantBuffer, engine::ShaderStageConstantBufferCount>, engine::ShaderStageCount> boundConstantBuffers{};
+        std::map<u64, std::vector<u8>> constantBufferImages; //!< The constant buffers that the guest wrote with inline loads, by address: the loads are applied to a copy so the draws see them when they were done (the guest memory may not have them)
+        std::array<std::array<std::shared_ptr<const std::vector<u8>>, engine::ShaderStageConstantBufferCount>, engine::ShaderStageCount> capturedConstantBuffers{}; //!< The contents that the last draw captured, to give the same pointer to the draws that have the same contents
+
+        /**
+         * @brief Copies 'size' bytes of guest memory (through the GMMU, the range can be split in several mappings)
+         * @return false if part of the range isn't mapped
+         */
+        bool ReadGuest(u64 address, size_t size, u8 *out);
+
+        /**
+         * @brief Describes the color render target that the draws and clears of the engine use, the way the Vulkan interconnect does (see ColorRenderTargetState::Flush)
+         * @param targetIndex The index in the CT select register (the render target that a shader writes as 'target index')
+         * @return false if there is no render target (disabled, or its memory isn't mapped)
+         */
+        bool MakeColorTargetGuest(u32 targetIndex, GuestTexture &guest);
+
+        /**
+         * @return The contents of a constant buffer to draw with, nullptr if it isn't bound (it reads zeros)
+         */
+        std::shared_ptr<const std::vector<u8>> CaptureConstantBuffer(u32 stage, u32 index);
+
+        /**
+         * @brief Copies everything a draw reads (vertices, indices, constant buffers) and queues it for the OpenGL ES thread (item E12, phase 4D)
+         */
+        void RecordDraw(DrawTopology topology, bool transformFeedbackEnable, bool indexed, u32 count, u32 first, u32 instanceCount, u32 vertexOffset, u32 firstInstance, span<u32> hostIndices);
 
       public:
         GlMaxwell3D(soc::gm20b::ChannelContext &channelCtx, const GlMaxwell3DRegisters &registers) : channelCtx{channelCtx}, registers{registers} {}

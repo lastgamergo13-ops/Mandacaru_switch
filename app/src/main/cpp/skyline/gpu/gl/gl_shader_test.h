@@ -9,10 +9,21 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include <memory>
 #include <vulkan/vulkan.hpp>
 #include <common.h>
+#include "spirv_to_glsl.h"
 
 namespace skyline::gpu::gl {
+    /**
+     * @brief A uniform block of a linked program and the guest constant buffer that it reads (item E12, phase 4D)
+     */
+    struct GlPipelineUniformBuffer {
+        u32 stage; //!< The shader stage of the guest (the value of engine::ShaderStage: 0 vertex, 1 tessellation control, 2 tessellation evaluation, 3 geometry, 4 fragment)
+        u32 constantBuffer; //!< The index of the constant buffer in that stage
+        u32 binding; //!< The binding of the uniform block in the program
+    };
+
     /**
      * @brief The GLSL ES that is made from the shaders of a pipeline (SPIRV-Cross over the SPIR-V that the shader compiler makes for Vulkan) is compiled and linked with the OpenGL ES driver, and the results go to
      *        the log with the errors of the driver grouped so the most common ones show first (item E12, phase 4)
@@ -28,6 +39,8 @@ namespace skyline::gpu::gl {
             u64 hash; //!< The hash of the guest shader
             std::string source;
             std::string emitError; //!< If the GLSL couldn't be made, what went wrong (the source is empty)
+            u32 guestStage{}; //!< The shader stage of the guest that the stage is for (the value of engine::ShaderStage), used to bind the constant buffers
+            std::vector<GlUniformBufferBinding> uniformBuffers; //!< The uniform blocks of the stage and the guest constant buffer of each
         };
 
       private:
@@ -48,6 +61,7 @@ namespace skyline::gpu::gl {
         u32 loggedFailures{};
         std::map<std::string, u64> errorCounts; //!< The first line of the error of the driver (without the position) -> how many shaders or programs had it
         std::unordered_map<u64, u32> programs; //!< The linked programs by the id of the pipeline
+        std::unordered_map<u64, std::shared_ptr<const std::vector<GlPipelineUniformBuffer>>> uniformBufferMaps; //!< The uniform blocks of every pipeline that was submitted, 'mutex' has to be locked
         i64 lastSummaryMs{};
         u32 emptyFragmentShader{}; //!< A fragment shader that does nothing, for the pipelines that have none (OpenGL ES can't link a program without one that isn't separable)
 
@@ -82,6 +96,12 @@ namespace skyline::gpu::gl {
          * @note The OpenGL ES context **must** be current on the calling thread
          */
         void Process();
+
+        /**
+         * @return Which guest constant buffer each uniform block of a pipeline reads, nullptr if the pipeline wasn't submitted
+         * @note Can be called from any thread (the map is known as soon as the pipeline is submitted, before it's linked)
+         */
+        std::shared_ptr<const std::vector<GlPipelineUniformBuffer>> GetUniformBuffers(u64 pipelineId);
 
         /**
          * @return The linked program of a pipeline, 0 if there isn't one (it wasn't processed yet or it failed)

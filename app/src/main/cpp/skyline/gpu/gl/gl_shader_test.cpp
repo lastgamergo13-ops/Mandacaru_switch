@@ -17,10 +17,22 @@ namespace skyline::gpu::gl {
     }
 
     void GlShaderTest::SubmitPipeline(u64 pipelineId, std::vector<StageSource> stages) {
+        auto uniformBuffers{std::make_shared<std::vector<GlPipelineUniformBuffer>>()};
+        for (const auto &stage : stages)
+            for (const auto &uniformBuffer : stage.uniformBuffers)
+                uniformBuffers->push_back({stage.guestStage, uniformBuffer.constantBuffer, uniformBuffer.binding});
+
         std::scoped_lock lock{mutex};
+        uniformBufferMaps[pipelineId] = std::move(uniformBuffers);
         if (pending.size() >= MaxPending)
             pending.pop_front(); // The newest pipelines are the ones that matter, the thread that compiles can't keep up with a game that creates many
         pending.push_back({pipelineId, std::move(stages)});
+    }
+
+    std::shared_ptr<const std::vector<GlPipelineUniformBuffer>> GlShaderTest::GetUniformBuffers(u64 pipelineId) {
+        std::scoped_lock lock{mutex};
+        auto it{uniformBufferMaps.find(pipelineId)};
+        return it != uniformBufferMaps.end() ? it->second : nullptr;
     }
 
     u32 GlShaderTest::GetProgram(u64 pipelineId) const {

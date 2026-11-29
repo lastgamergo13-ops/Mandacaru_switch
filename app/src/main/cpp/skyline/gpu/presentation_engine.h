@@ -18,6 +18,7 @@ namespace skyline::gpu::gl {
     class GalleryView;
     class GlRenderTargetCache;
     class GlTextureCache;
+    class GlDrawResources;
 }
 
 namespace skyline::gpu {
@@ -91,6 +92,7 @@ namespace skyline::gpu {
         std::unique_ptr<gl::EglContext> egl; //!< The EGL context, only used by the thread that presents frames with 'mutex' locked
         std::unique_ptr<gl::GlTextureCache> textures; //!< The textures that the guest CPU writes, as OpenGL ES textures, they need the context of 'egl' to be current
         std::unique_ptr<gl::GlRenderTargetCache> renderTargets; //!< The render targets of the OpenGL ES backend, they need the context of 'egl' to be current
+        std::unique_ptr<gl::GlDrawResources> drawResources; //!< The vertex array and the buffers that the draws of the OpenGL ES backend use, they need the context of 'egl' to be current
         std::unique_ptr<gl::GalleryView> gallery; //!< What is drawn while the OpenGL ES backend can't render the guest, it needs the context of 'egl' to be current
 
         static constexpr size_t PresentQueueFrameCount{5}; //!< The amount of frames the presentation queue can hold
