@@ -21,6 +21,8 @@ namespace skyline::gpu::gl {
         u32 target{}; //!< GL_TEXTURE_2D, GL_TEXTURE_2D_ARRAY, GL_TEXTURE_CUBE_MAP or GL_TEXTURE_3D
         u32 levels{};
         u32 layers{}; //!< The number of layers (6 for a cube map, 1 for 2D and 3D textures)
+        u64 id{nextId++}; //!< A number that no other texture has (OpenGL ES reuses the names of the textures that were deleted)
+        inline static u64 nextId{1};
 
         void UploadLevel(u32 layer, u32 level, const texture::MipLevelLayout &layout, const std::vector<u8> &linear);
 
@@ -45,6 +47,10 @@ namespace skyline::gpu::gl {
 
         u32 Name() const {
             return name;
+        }
+
+        u64 Id() const {
+            return id;
         }
 
         u32 Target() const {

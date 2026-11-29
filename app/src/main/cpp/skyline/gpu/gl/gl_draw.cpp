@@ -5,6 +5,8 @@
 #include <string_view>
 #include <GLES3/gl32.h>
 #include <EGL/egl.h>
+#include <cstring>
+#include <gpu/interconnect/common/tsc.h>
 #include <fmt/format.h>
 #include <gpu/interconnect/maxwell_3d/packed_pipeline_state.h>
 #include "gl_render_target_cache.h"
@@ -173,8 +175,8 @@ namespace skyline::gpu::gl {
         if (!queued)
             return;
 
-        LOGINF("OpenGL ES draws so far: {} recorded, {} executed, {} with an OpenGL ES error; skipped: no pipeline {}, program not linked {}, no color target {}, topology {}, transform feedback {}, vertex format {}, unmapped memory {}, too much data {}, uniform blocks past the bindings {}; {} draw(s) flipped vertically",
-               queued.load(), executed.load(), glErrors.load(), noPipeline.load(), noProgram.load(), noColorTarget.load(), unsupportedTopology.load(), transformFeedback.load(), unsupportedAttribute.load(), unmappedMemory.load(), tooLarge.load(), uniformBuffersPast.load(), flippedDraws.load());
+        LOGINF("OpenGL ES draws so far: {} recorded, {} executed, {} with an OpenGL ES error; skipped: no pipeline {}, program not linked {}, no color target {}, topology {}, transform feedback {}, vertex format {}, unmapped memory {}, too much data {}, uniform blocks past the bindings {}; {} draw(s) flipped vertically; texture bindings {} ({} from render targets, {} unavailable)",
+               queued.load(), executed.load(), glErrors.load(), noPipeline.load(), noProgram.load(), noColorTarget.load(), unsupportedTopology.load(), transformFeedback.load(), unsupportedAttribute.load(), unmappedMemory.load(), tooLarge.load(), uniformBuffersPast.load(), flippedDraws.load(), textureBindings.load(), renderTargetTextures.load(), textureUnavailable.load());
     }
 
     bool MakeVertexAttribute(const GlPipelineLayout::Attribute &source, GlVertexAttribute &attribute) {
@@ -312,6 +314,131 @@ namespace skyline::gpu::gl {
         }
     }
 
+    namespace {
+        constexpr u32 SwizzleIdentity{0}, SwizzleZero{1}, SwizzleOne{2}, SwizzleR{3}, SwizzleG{4}, SwizzleB{5}, SwizzleA{6}; //!< The values of vk::ComponentSwizzle
+
+        u32 WrapMode(interconnect::TextureSamplerControl::AddressMode mode) {
+            using M = interconnect::TextureSamplerControl::AddressMode;
+            switch (mode) {
+                case M::Repeat:
+                    return GL_REPEAT;
+                case M::MirroredRepeat:
+                    return GL_MIRRORED_REPEAT;
+                case M::ClampToBorder:
+                case M::MirrorClampToBorder:
+                    return GL_CLAMP_TO_BORDER;
+                default: // Clamp, mirror clamp: no equivalent in OpenGL ES, the edge is the closest
+                    return GL_CLAMP_TO_EDGE;
+            }
+        }
+
+        u32 CompareFunction(interconnect::TextureSamplerControl::CompareOp op) {
+            using O = interconnect::TextureSamplerControl::CompareOp;
+            switch (op) {
+                case O::Never:
+                    return GL_NEVER;
+                case O::Less:
+                    return GL_LESS;
+                case O::Equal:
+                    return GL_EQUAL;
+                case O::LessOrEqual:
+                    return GL_LEQUAL;
+                case O::Greater:
+                    return GL_GREATER;
+                case O::NotEqual:
+                    return GL_NOTEQUAL;
+                case O::GreaterOrEqual:
+                    return GL_GEQUAL;
+                default:
+                    return GL_ALWAYS;
+            }
+        }
+
+        /**
+         * @brief What a texture channel reads when the guest asks for 'source' (a vk::ComponentSwizzle) of a texture whose OpenGL ES swizzle already makes it look like the guest format
+         * @param channel 0 to 3 (the channel that is being set, used for the identity)
+         * @param format How the format of the texture expands its channels
+         * @return A GL_TEXTURE_SWIZZLE value
+         */
+        u32 ResolveSwizzle(u32 source, u32 channel, Swizzle format) {
+            if (source == SwizzleIdentity)
+                source = SwizzleR + channel;
+            if (source == SwizzleZero)
+                return GL_ZERO;
+            if (source == SwizzleOne)
+                return GL_ONE;
+
+            u32 sourceChannel{source - SwizzleR}; // 0 to 3
+            constexpr u32 Channels[]{GL_RED, GL_GREEN, GL_BLUE, GL_ALPHA};
+            if (format == Swizzle::Gray) {
+                if (sourceChannel < 3)
+                    return GL_RED;
+                return GL_ONE;
+            } else if (format == Swizzle::RedGreen) {
+                if (sourceChannel == 0)
+                    return GL_RED;
+                if (sourceChannel == 1)
+                    return GL_GREEN;
+                if (sourceChannel == 2)
+                    return GL_ZERO;
+                return GL_ONE;
+            }
+            return Channels[sourceChannel];
+        }
+    }
+
+    u32 GlDrawResources::GetSampler(const std::array<u32, 8> &raw, bool integerTexture) {
+        auto key{raw};
+        if (integerTexture)
+            key[7] ^= 0x80000000U; // The same sampler of the guest needs another object for the integer textures: they can only be read without filtering
+        if (auto it{samplers.find(key)}; it != samplers.end())
+            return it->second;
+
+        interconnect::TextureSamplerControl control;
+        std::memcpy(&control, raw.data(), sizeof(control));
+
+        u32 sampler{};
+        glGenSamplers(1, &sampler);
+
+        using Filter = interconnect::TextureSamplerControl::Filter;
+        using MipFilter = interconnect::TextureSamplerControl::MipFilter;
+        bool minLinear{control.minFilter == Filter::Linear};
+        u32 minFilter;
+        switch (control.mipFilter) {
+            case MipFilter::Nearest:
+                minFilter = minLinear ? GL_LINEAR_MIPMAP_NEAREST : GL_NEAREST_MIPMAP_NEAREST;
+                break;
+            case MipFilter::Linear:
+                minFilter = minLinear ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_LINEAR;
+                break;
+            default:
+                minFilter = minLinear ? GL_LINEAR : GL_NEAREST;
+                break;
+        }
+        u32 magFilter{control.magFilter == Filter::Linear ? GL_LINEAR : GL_NEAREST};
+        if (integerTexture) {
+            minFilter = GL_NEAREST_MIPMAP_NEAREST;
+            magFilter = GL_NEAREST;
+        }
+
+        glSamplerParameteri(sampler, GL_TEXTURE_MIN_FILTER, static_cast<GLint>(minFilter));
+        glSamplerParameteri(sampler, GL_TEXTURE_MAG_FILTER, static_cast<GLint>(magFilter));
+        glSamplerParameteri(sampler, GL_TEXTURE_WRAP_S, static_cast<GLint>(WrapMode(control.addressModeU)));
+        glSamplerParameteri(sampler, GL_TEXTURE_WRAP_T, static_cast<GLint>(WrapMode(control.addressModeV)));
+        glSamplerParameteri(sampler, GL_TEXTURE_WRAP_R, static_cast<GLint>(WrapMode(control.addressModeP)));
+        if (control.depthCompareEnable) {
+            glSamplerParameteri(sampler, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+            glSamplerParameteri(sampler, GL_TEXTURE_COMPARE_FUNC, static_cast<GLint>(CompareFunction(control.depthCompareOp)));
+        }
+        glSamplerParameterf(sampler, GL_TEXTURE_MIN_LOD, control.MinLodClamp());
+        glSamplerParameterf(sampler, GL_TEXTURE_MAX_LOD, control.MaxLodClamp());
+        const GLfloat border[4]{control.borderColorR, control.borderColorG, control.borderColorB, control.borderColorA};
+        glSamplerParameterfv(sampler, GL_TEXTURE_BORDER_COLOR, border);
+
+        samplers.emplace(key, sampler);
+        return sampler;
+    }
+
     GlDrawResources::GlDrawResources() {
         glGenVertexArrays(1, &vertexArray);
         glGenBuffers(1, &vertexBuffer);
@@ -325,6 +452,8 @@ namespace skyline::gpu::gl {
         for (auto buffer : uniformBuffers)
             if (buffer)
                 glDeleteBuffers(1, &buffer);
+        for (auto &[key, sampler] : samplers)
+            glDeleteSamplers(1, &sampler);
     }
 
     void GlDrawResources::Execute(GlRenderContext &context, const GlDrawCommand &command) {
@@ -356,11 +485,17 @@ namespace skyline::gpu::gl {
         // The fixed function state isn't translated yet (phase 5): the state of the draws that ran before is reset here
         glViewport(command.viewportX, command.viewportY, command.viewportWidth, command.viewportHeight);
         glDisable(GL_SCISSOR_TEST);
-        glDisable(GL_BLEND);
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_STENCIL_TEST);
         glDisable(GL_CULL_FACE);
-        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glColorMask((command.colorMask & 1) != 0, (command.colorMask & 2) != 0, (command.colorMask & 4) != 0, (command.colorMask & 8) != 0);
+        if (command.blend.enable) {
+            glEnable(GL_BLEND);
+            glBlendEquationSeparate(command.blend.colorOp, command.blend.alphaOp);
+            glBlendFuncSeparate(command.blend.colorSource, command.blend.colorDestination, command.blend.alphaSource, command.blend.alphaDestination);
+        } else {
+            glDisable(GL_BLEND);
+        }
 
         auto clipControl{GetClipControl()};
         if (clipControl)
@@ -434,6 +569,52 @@ namespace skyline::gpu::gl {
             }
             glBindBufferBase(GL_UNIFORM_BUFFER, uniform.binding, buffer);
         }
+
+        // The textures and samplers: the unit of a sampler is the index it has in the pipeline
+        TraceDraw(command, "binding the textures");
+        for (const auto &binding : command.textures) {
+            if (binding.unit >= DrawMaxTextureBindings)
+                continue;
+
+            stats.textureBindings++;
+            GlTexture *texture{context.renderTargets.Find(binding.guest)}; // A render target that was drawn to is sampled from the texture that the draws wrote
+            std::shared_ptr<GlTexture> uploaded;
+            if (texture) {
+                stats.renderTargetTextures++;
+            } else {
+                try {
+                    uploaded = context.textures.FindOrCreate(binding.guest);
+                    texture = uploaded.get();
+                } catch (const std::exception &e) {
+                    stats.textureUnavailable++;
+                    if (loggedTextureFailures < 12) {
+                        loggedTextureFailures++;
+                        LOGINF("OpenGL ES draw: texture {}x{} {} can't be sampled: {}", binding.guest.dimensions.width, binding.guest.dimensions.height, vk::to_string(binding.guest.format.vkFormat), e.what());
+                    }
+                }
+            }
+
+            glActiveTexture(GL_TEXTURE0 + binding.unit);
+            if (!texture) {
+                glBindTexture(GL_TEXTURE_2D, 0);
+                glBindSampler(binding.unit, 0);
+                continue;
+            }
+
+            glBindTexture(texture->Target(), texture->Name());
+            u32 packedSwizzle{static_cast<u32>(binding.swizzle[0]) | static_cast<u32>(binding.swizzle[1]) << 8 | static_cast<u32>(binding.swizzle[2]) << 16 | static_cast<u32>(binding.swizzle[3]) << 24};
+            if (appliedSwizzle.size() > 4096)
+                appliedSwizzle.clear(); // Textures that were destroyed leave entries behind, the next bindings set their swizzle again
+            auto applied{appliedSwizzle.find(texture->Id())};
+            if (applied == appliedSwizzle.end() || applied->second != packedSwizzle) {
+                const u32 parameters[4]{GL_TEXTURE_SWIZZLE_R, GL_TEXTURE_SWIZZLE_G, GL_TEXTURE_SWIZZLE_B, GL_TEXTURE_SWIZZLE_A};
+                for (u32 channel{}; channel < 4; channel++)
+                    glTexParameteri(texture->Target(), parameters[channel], static_cast<GLint>(ResolveSwizzle(binding.swizzle[channel], channel, texture->Format().swizzle)));
+                appliedSwizzle[texture->Id()] = packedSwizzle;
+            }
+            glBindSampler(binding.unit, GetSampler(binding.sampler, texture->Format().isInteger));
+        }
+        glActiveTexture(GL_TEXTURE0);
 
         if (command.indexed) {
             TraceDraw(command, "uploading the indices");

@@ -4,11 +4,16 @@
 
 #include <array>
 #include <atomic>
+#include <map>
 #include <memory>
 #include <vector>
 #include <common.h>
 #include <gpu/texture/texture.h>
 #include "gl_command_queue.h"
+
+namespace skyline::gpu::interconnect {
+    struct TextureSamplerControl;
+}
 
 namespace skyline::gpu::interconnect::maxwell3d {
     struct PackedPipelineState;
@@ -18,6 +23,7 @@ namespace skyline::gpu::gl {
     constexpr size_t DrawVertexStreamCount{16}; //!< Same as engine::VertexStreamCount
     constexpr size_t DrawVertexAttributeCount{32}; //!< Same as engine::VertexAttributeCount
     constexpr size_t DrawMaxUniformBindings{84}; //!< The uniform buffer bindings the OpenGL ES driver of the first test device has (GL_MAX_UNIFORM_BUFFER_BINDINGS), what is past this is skipped
+    constexpr size_t DrawMaxTextureBindings{64}; //!< The textures a pipeline can sample (the texture units of the first test device are 32 for the fragment stage and 96 in total, what is past this is skipped)
     constexpr size_t DrawUniformBlockSize{65536}; //!< The size of the uniform blocks that the shader compiler declares (the biggest constant buffer of the guest), the buffers are always this big so a block is never bigger than its buffer
 
     /**
@@ -44,6 +50,40 @@ namespace skyline::gpu::gl {
         u64 pipelineId{}; //!< 0 if the draw has no pipeline
         std::array<Attribute, DrawVertexAttributeCount> attributes;
         std::array<Stream, DrawVertexStreamCount> streams;
+    };
+
+    /**
+     * @brief A texture that a draw samples: the texture of the guest, how the shader sees its channels and the sampler of the guest
+     */
+    struct GlTextureBinding {
+        u32 unit{}; //!< The texture unit of the sampler in the shader (the index of the combined image sampler in the pipeline, same order as the Vulkan descriptors)
+        GuestTexture guest{};
+        std::array<u8, 4> swizzle{}; //!< The channel that each of R, G, B and A reads, the values of vk::ComponentSwizzle (0 identity, 1 zero, 2 one, 3 R, 4 G, 5 B, 6 A)
+        std::array<u32, 8> sampler{}; //!< The 32 bytes of the TextureSamplerControl of the guest
+    };
+
+    /**
+     * @brief Called by the Vulkan interconnect when it starts to make the descriptors of a pipeline that has 'count' combined image samplers: the textures that were published before aren't valid anymore
+     */
+    void BeginPublishTextures(u32 count);
+
+    /**
+     * @brief Called by the Vulkan interconnect for every combined image sampler it binds, 'index' is the index of the sampler in the pipeline
+     */
+    void PublishTextureBinding(u32 index, TextureView *view, const interconnect::TextureSamplerControl &control);
+
+    /**
+     * @brief Adds the textures that the Vulkan interconnect bound for the last draw to a draw of the OpenGL ES backend
+     */
+    void CopyPublishedTextures(std::vector<GlTextureBinding> &out);
+
+    /**
+     * @brief The blend state of the color render target 0 of a draw, in the terms of OpenGL ES
+     */
+    struct GlBlendState {
+        bool enable{};
+        u32 colorOp{}, alphaOp{}; //!< GLenums
+        u32 colorSource{}, colorDestination{}, alphaSource{}, alphaDestination{}; //!< GLenums
     };
 
     /**
@@ -83,6 +123,7 @@ namespace skyline::gpu::gl {
         std::atomic<u64> noPipeline{}, noProgram{}, noColorTarget{}, unsupportedTopology{}, transformFeedback{}, unsupportedAttribute{}, unmappedMemory{}, tooLarge{};
         std::atomic<u64> uniformBuffersPast{};
         std::atomic<u64> flippedDraws{};
+        std::atomic<u64> textureBindings{}, textureUnavailable{}, renderTargetTextures{};
 
         static GlDrawStats &Get();
 
@@ -137,6 +178,9 @@ namespace skyline::gpu::gl {
         std::array<GlVertexAttribute, DrawVertexAttributeCount> attributes;
         std::array<GlVertexStream, DrawVertexStreamCount> streams;
         std::vector<GlUniformData> uniforms;
+        std::vector<GlTextureBinding> textures;
+        GlBlendState blend;
+        u8 colorMask{0xF}; //!< Bit 0 red, 1 green, 2 blue, 3 alpha
     };
 
     /**
@@ -165,6 +209,9 @@ namespace skyline::gpu::gl {
         std::array<std::shared_ptr<const std::vector<u8>>, DrawMaxUniformBindings> uploaded; //!< What each uniform buffer holds (so the same contents aren't uploaded again)
         u32 loggedErrors{};
         u32 loggedViewports{};
+        u32 loggedTextureFailures{};
+        std::map<std::array<u32, 8>, u32> samplers; //!< The sampler objects, by the sampler of the guest
+        std::map<u64, u32> appliedSwizzle; //!< The channel swizzle that is set in each texture (by GlTexture::Id), packed with 8 bits per channel
         i32 lastViewportWidth{-1};
         bool lastFlip{};
 
@@ -182,5 +229,8 @@ namespace skyline::gpu::gl {
          * @note The state of the fixed function parts of the pipeline (blend, depth, culling, scissor) is NOT translated yet (phase 5): the draw uses no blending, no depth test, no culling and no scissor
          */
         void Execute(GlRenderContext &context, const GlDrawCommand &command);
+
+      private:
+        u32 GetSampler(const std::array<u32, 8> &control, bool integerTexture);
     };
 }

@@ -148,6 +148,15 @@ namespace skyline::gpu::interconnect {
             return vk::BorderColor::eFloatTransparentBlack;
     }
 
+    TextureSamplerControl Samplers::GetControl(u32 samplerIndex, u32 textureIndex) {
+        const auto &samplerPoolObj{samplerPool.Get()};
+        u32 index{samplerPoolObj.didUseTexHeaderBinding ? textureIndex : samplerIndex};
+        TextureSamplerControl control{};
+        if (index < samplerPoolObj.texSamplers.size())
+            control = samplerPoolObj.texSamplers[index];
+        return control;
+    }
+
     vk::raii::Sampler *Samplers::GetSampler(InterconnectContext &ctx, u32 samplerIndex, u32 textureIndex) {
         const auto &samplerPoolObj{samplerPool.Get()};
         u32 index{samplerPoolObj.didUseTexHeaderBinding ? textureIndex : samplerIndex};

@@ -48,5 +48,10 @@ namespace skyline::gpu::interconnect {
         void MarkAllDirty();
 
         vk::raii::Sampler *GetSampler(InterconnectContext &ctx, u32 samplerIndex, u32 textureIndex);
+
+        /**
+         * @return The sampler descriptor of the guest that GetSampler() uses for these indices (all zeros if the index is out of the pool), used by the OpenGL ES backend to make its own samplers
+         */
+        TextureSamplerControl GetControl(u32 samplerIndex, u32 textureIndex);
     };
 }

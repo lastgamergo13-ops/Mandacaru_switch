@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <gpu/gl/gl_draw.h>
+
 #include <gpu/interconnect/command_executor.h>
 #include "samplers.h"
 #include "textures.h"
@@ -100,9 +102,12 @@ namespace skyline::gpu::interconnect {
                                                                                Samplers &samplers, Textures &textures,
                                                                                BindlessHandle handle,
                                                                                vk::PipelineStageFlagBits dstStage,
-                                                                               vk::PipelineStageFlags &srcStageMask, vk::PipelineStageFlags &dstStageMask) {
+                                                                               vk::PipelineStageFlags &srcStageMask, vk::PipelineStageFlags &dstStageMask,
+                                                                               u32 glIndex = ~0U) {
         auto sampler{samplers.GetSampler(ctx, handle.samplerIndex, handle.textureIndex)};
         auto texture{textures.GetTexture(ctx, handle.textureIndex, desc.type)};
+        if (glIndex != ~0U) // The OpenGL ES backend binds the same textures and samplers, in the same order (the index of the combined image sampler in the pipeline)
+            gl::PublishTextureBinding(glIndex, texture, samplers.GetControl(handle.samplerIndex, handle.textureIndex));
         ctx.executor.AttachTexture(texture);
         auto view{texture->GetView()};
         texture->texture->PopulateReadBarrier(dstStage, srcStageMask, dstStageMask);

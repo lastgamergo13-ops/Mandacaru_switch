@@ -22,7 +22,12 @@ namespace skyline::gpu::gl {
 
             for (const auto *resource : sorted) {
                 compiler.unset_decoration(resource->id, spv::DecorationDescriptorSet);
-                u32 binding{counter++};
+                // An array takes a binding for every element (an array of samplers uses consecutive texture units)
+                u32 arraySize{1};
+                for (u32 dimension : compiler.get_type(resource->type_id).array)
+                    arraySize *= std::max<u32>(dimension, 1);
+                u32 binding{counter};
+                counter += arraySize;
                 compiler.set_decoration(resource->id, spv::DecorationBinding, binding);
 
                 if (uniformBuffers) {

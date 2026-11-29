@@ -135,6 +135,74 @@ namespace skyline::gpu::gl {
 
     void GlMaxwell3D::DisableQuickConstantBufferBind() {}
 
+    namespace {
+        // The raw values of the blend registers are the OpenGL enums (with a bit set that tells them apart) or the Direct3D ones
+        u32 ConvertBlendOp(engine::BlendOp op) {
+            switch (op) {
+                case engine::BlendOp::OglFuncSubtract:
+                case engine::BlendOp::D3DSubtract:
+                    return GL_FUNC_SUBTRACT;
+                case engine::BlendOp::OglFuncReverseSubtract:
+                case engine::BlendOp::D3DRevSubtract:
+                    return GL_FUNC_REVERSE_SUBTRACT;
+                case engine::BlendOp::OglMin:
+                case engine::BlendOp::D3DMin:
+                    return GL_MIN;
+                case engine::BlendOp::OglMax:
+                case engine::BlendOp::D3DMax:
+                    return GL_MAX;
+                default:
+                    return GL_FUNC_ADD;
+            }
+        }
+
+        u32 ConvertBlendCoeff(engine::BlendCoeff coeff) {
+            u32 raw{static_cast<u32>(coeff)};
+            if (raw >= 0x4000) {
+                switch (raw) {
+                    case 0xC900: // Dual source blending needs an extension that isn't used yet
+                    case 0xC901:
+                    case 0xC902:
+                    case 0xC903:
+                        return GL_ONE;
+                    default:
+                        return raw & ~0x4000U; // 0x4300 is GL_SRC_COLOR (0x0300), 0xC001 is GL_CONSTANT_COLOR (0x8001)...
+                }
+            }
+
+            switch (raw) {
+                case 0x1:
+                    return GL_ZERO;
+                case 0x2:
+                    return GL_ONE;
+                case 0x3:
+                    return GL_SRC_COLOR;
+                case 0x4:
+                    return GL_ONE_MINUS_SRC_COLOR;
+                case 0x5:
+                    return GL_SRC_ALPHA;
+                case 0x6:
+                    return GL_ONE_MINUS_SRC_ALPHA;
+                case 0x7:
+                    return GL_DST_ALPHA;
+                case 0x8:
+                    return GL_ONE_MINUS_DST_ALPHA;
+                case 0x9:
+                    return GL_DST_COLOR;
+                case 0xA:
+                    return GL_ONE_MINUS_DST_COLOR;
+                case 0xB:
+                    return GL_SRC_ALPHA_SATURATE;
+                case 0xE:
+                    return GL_CONSTANT_COLOR;
+                case 0xF:
+                    return GL_ONE_MINUS_CONSTANT_COLOR;
+                default:
+                    return GL_ONE;
+            }
+        }
+    }
+
     bool GlMaxwell3D::MakeColorTargetGuest(u32 targetIndex, GuestTexture &guest) {
         const auto &target{registers.colorTargets[registers.ctSelect[targetIndex]]};
         if (target.format == engine::ColorTarget::Format::Disabled)
@@ -331,6 +399,33 @@ namespace skyline::gpu::gl {
             command->viewportWidth = static_cast<i32>(std::lround(width));
             command->viewportHeight = static_cast<i32>(std::lround(height));
         }
+
+        // The blend state and the color write mask of the render target 0 (the other render targets aren't drawn to yet)
+        {
+            bool perTarget{registers.blendStatePerTargetEnable != 0};
+            bool enabled{registers.blend.enable[0] != 0};
+            bool separateAlpha{perTarget ? registers.blendPerTargets[0].seperateForAlpha : registers.blend.seperateForAlpha};
+            auto colorOp{perTarget ? registers.blendPerTargets[0].colorOp : registers.blend.colorOp};
+            auto colorSource{perTarget ? registers.blendPerTargets[0].colorSourceCoeff : registers.blend.colorSourceCoeff};
+            auto colorDestination{perTarget ? registers.blendPerTargets[0].colorDestCoeff : registers.blend.colorDestCoeff};
+            auto alphaOp{perTarget ? registers.blendPerTargets[0].alphaOp : registers.blend.alphaOp};
+            auto alphaSource{perTarget ? registers.blendPerTargets[0].alphaSourceCoeff : registers.blend.alphaSourceCoeff};
+            auto alphaDestination{perTarget ? registers.blendPerTargets[0].alphaDestCoeff : registers.blend.alphaDestCoeff};
+
+            command->blend.enable = enabled;
+            command->blend.colorOp = ConvertBlendOp(colorOp);
+            command->blend.colorSource = ConvertBlendCoeff(colorSource);
+            command->blend.colorDestination = ConvertBlendCoeff(colorDestination);
+            command->blend.alphaOp = separateAlpha ? ConvertBlendOp(alphaOp) : command->blend.colorOp;
+            command->blend.alphaSource = separateAlpha ? ConvertBlendCoeff(alphaSource) : command->blend.colorSource;
+            command->blend.alphaDestination = separateAlpha ? ConvertBlendCoeff(alphaDestination) : command->blend.colorDestination;
+
+            const auto &write{registers.ctWrites[0]};
+            command->colorMask = static_cast<u8>((write.rEnable ? 1 : 0) | (write.gEnable ? 2 : 0) | (write.bEnable ? 4 : 0) | (write.aEnable ? 8 : 0));
+        }
+
+        // The textures that the shaders sample: the Vulkan interconnect bound them right before (see PublishTextureBinding)
+        CopyPublishedTextures(command->textures);
 
         // The vertex attributes. The ones whose vertex stream isn't set up read nothing (they stay disabled)
         std::array<bool, DrawVertexStreamCount> streamUsed{};

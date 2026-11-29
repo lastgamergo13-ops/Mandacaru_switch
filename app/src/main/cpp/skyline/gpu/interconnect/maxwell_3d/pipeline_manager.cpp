@@ -987,6 +987,8 @@ namespace skyline::gpu::interconnect::maxwell3d {
     DescriptorUpdateInfo *Pipeline::SyncDescriptors(InterconnectContext &ctx, ConstantBufferSet &constantBuffers, Samplers &samplers, Textures &textures, span<TextureView *> sampledImages, vk::PipelineStageFlags &srcStageMask, vk::PipelineStageFlags &dstStageMask) {
         SyncCachedStorageBufferViews(ctx.executor.executionTag);
 
+        gl::BeginPublishTextures(descriptorInfo.totalCombinedImageSamplerCount); // The OpenGL ES backend takes the textures of this pipeline from what is published while the descriptors are made
+
         u32 writeIdx{};
         auto writes{ctx.executor.allocator->AllocateUntracked<vk::WriteDescriptorSet>(descriptorInfo.totalWriteDescCount)};
 
@@ -1102,7 +1104,7 @@ namespace skyline::gpu::interconnect::maxwell3d {
                                 auto binding{GetTextureBinding(ctx, desc,
                                                                samplers, textures, handle,
                                                                stage.stage,
-                                                               srcStageMask, dstStageMask)};
+                                                               srcStageMask, dstStageMask, combinedImageSamplerIdx)};
                                 sampledImages[combinedImageSamplerIdx++] = binding.second;
                                 return binding.first;
                             }, ctx.gpu.traits.quirks.needsIndividualTextureBindingWrites);
@@ -1210,7 +1212,7 @@ namespace skyline::gpu::interconnect::maxwell3d {
                                                auto binding{GetTextureBinding(ctx, desc,
                                                                               samplers, textures, handle,
                                                                               stageDescInfo.stage,
-                                                                              srcStageMask, dstStageMask)};
+                                                                              srcStageMask, dstStageMask, static_cast<u32>(usage.entirePipelineIdx + arrayIdx))};
                                                sampledImages[usage.entirePipelineIdx + arrayIdx] = binding.second;
                                                return binding.first;
                                            });

@@ -61,6 +61,10 @@ namespace skyline::gpu::gl {
         const engine::Viewport &viewport0;
         const engine::WindowOrigin &windowOrigin;
         const u32 &viewportScaleOffsetEnable;
+        const engine::Blend &blend;
+        const u32 &blendStatePerTargetEnable;
+        const std::array<engine::BlendPerTarget, engine::ColorTargetCount> &blendPerTargets;
+        const std::array<engine::CtWrite, engine::ColorTargetCount> &ctWrites;
     };
 
     class GlMaxwell3D final : public IMaxwell3DBackend {
