@@ -551,27 +551,27 @@ void EmitPhiMove(EmitContext&) {
 }
 
 void EmitGetZeroFromOp(EmitContext&) {
-    throw LogicError("Unreachable instruction");
+    // The definition was set by the instruction that has this pseudo operation (see SetZeroFlag and the like), there is nothing to emit
 }
 
 void EmitGetSignFromOp(EmitContext&) {
-    throw LogicError("Unreachable instruction");
+    // The definition was set by the instruction that has this pseudo operation (see SetZeroFlag and the like), there is nothing to emit
 }
 
 void EmitGetCarryFromOp(EmitContext&) {
-    throw LogicError("Unreachable instruction");
+    // The definition was set by the instruction that has this pseudo operation (see SetZeroFlag and the like), there is nothing to emit
 }
 
 void EmitGetOverflowFromOp(EmitContext&) {
-    throw LogicError("Unreachable instruction");
+    // The definition was set by the instruction that has this pseudo operation (see SetZeroFlag and the like), there is nothing to emit
 }
 
 void EmitGetSparseFromOp(EmitContext&) {
-    throw LogicError("Unreachable instruction");
+    // The definition was set by the instruction that has this pseudo operation (see SetZeroFlag and the like), there is nothing to emit
 }
 
 void EmitGetInBoundsFromOp(EmitContext&) {
-    throw LogicError("Unreachable instruction");
+    // The definition was set by the instruction that has this pseudo operation (see SetZeroFlag and the like), there is nothing to emit
 }
 
 } // namespace Shader::Backend::SPIRV
