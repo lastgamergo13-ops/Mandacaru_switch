@@ -10,6 +10,7 @@
 #include <fmt/format.h>
 #include <gpu/interconnect/maxwell_3d/packed_pipeline_state.h>
 #include "gl_render_target_cache.h"
+#include "gl_texture_cache.h"
 #include "gl_shader_test.h"
 #include "gl_draw.h"
 
@@ -415,7 +416,7 @@ namespace skyline::gpu::gl {
                 minFilter = minLinear ? GL_LINEAR : GL_NEAREST;
                 break;
         }
-        u32 magFilter{control.magFilter == Filter::Linear ? GL_LINEAR : GL_NEAREST};
+        u32 magFilter{control.magFilter == Filter::Linear ? static_cast<u32>(GL_LINEAR) : static_cast<u32>(GL_NEAREST)};
         if (integerTexture) {
             minFilter = GL_NEAREST_MIPMAP_NEAREST;
             magFilter = GL_NEAREST;
@@ -589,7 +590,7 @@ namespace skyline::gpu::gl {
                     stats.textureUnavailable++;
                     if (loggedTextureFailures < 12) {
                         loggedTextureFailures++;
-                        LOGINF("OpenGL ES draw: texture {}x{} {} can't be sampled: {}", binding.guest.dimensions.width, binding.guest.dimensions.height, vk::to_string(binding.guest.format.vkFormat), e.what());
+                        LOGINF("OpenGL ES draw: texture {}x{} {} can't be sampled: {}", binding.guest.dimensions.width, binding.guest.dimensions.height, (binding.guest.format ? vk::to_string(binding.guest.format->vkFormat) : std::string{"unknown"}), e.what());
                     }
                 }
             }
