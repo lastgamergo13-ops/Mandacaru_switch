@@ -16,6 +16,12 @@
 
 namespace skyline::gpu::gl {
     /**
+     * @brief Writes the SPIR-V of a shader that SPIRV-Cross couldn't convert to the log (base64, a few shaders per run) so what it doesn't handle can be found
+     * @param spirv The words of the module, empty if the module itself couldn't be made
+     */
+    void LogFailedSpirv(u64 shaderHash, const std::vector<u32> &spirv, const std::string &error);
+
+    /**
      * @brief A uniform block of a linked program and the guest constant buffer that it reads (item E12, phase 4D)
      */
     struct GlPipelineUniformBuffer {

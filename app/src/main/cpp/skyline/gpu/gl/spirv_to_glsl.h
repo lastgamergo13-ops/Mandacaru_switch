@@ -21,8 +21,10 @@ namespace skyline::gpu::gl {
      * @param bindings The bindings of the pipeline: SPIR-V has the bindings of all the kinds of resources in one sequence and OpenGL ES has one sequence for each kind, so the bindings of the shader are
      *        replaced with the next ones of each kind (uniform buffers, storage buffers, textures and images), in the order of the original bindings. The same counters are used for the shaders of a pipeline,
      *        one after the other, so the bindings of the stages don't overlap
+     * @param stage The shader stage (the value of engine::ShaderStage): the uniform blocks, storage blocks, samplers and images are renamed with it, because the stages of a program share the names of the blocks and uniforms
+     *              and the guest has its own constant buffers and textures in every stage (the same name with another binding in two stages doesn't link)
      * @param uniformBuffers If not null, the uniform blocks of the shader are appended to it (guest constant buffer -> binding)
      * @note Throws skyline::exception if SPIRV-Cross can't convert the shader
      */
-    std::string ConvertSpirvToGlslEs(const std::vector<u32> &spirv, Shader::Backend::Bindings &bindings, std::vector<GlUniformBufferBinding> *uniformBuffers = nullptr);
+    std::string ConvertSpirvToGlslEs(const std::vector<u32> &spirv, Shader::Backend::Bindings &bindings, std::vector<GlUniformBufferBinding> *uniformBuffers = nullptr, u32 stage = 0);
 }

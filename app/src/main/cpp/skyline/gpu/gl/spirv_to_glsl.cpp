@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include <algorithm>
+#include <set>
+#include <string>
 #include <vector>
 #include <spirv_cross/spirv_glsl.hpp>
 #include <common.h>
@@ -11,7 +13,14 @@ namespace skyline::gpu::gl {
         /**
          * @brief Gives the resources of a kind the next bindings of that kind, keeping the order of their original bindings
          */
-        void Rebind(spirv_cross::CompilerGLSL &compiler, const spirv_cross::SmallVector<spirv_cross::Resource> &resources, u32 &counter, std::vector<GlUniformBufferBinding> *uniformBuffers = nullptr) {
+        void Rebind(spirv_cross::CompilerGLSL &compiler, const spirv_cross::SmallVector<spirv_cross::Resource> &resources, u32 &counter, const std::string &prefix, bool renameTypes, std::vector<GlUniformBufferBinding> *uniformBuffers = nullptr) {
+            std::set<uint32_t> renamedTypes;
+            auto rename{[&](uint32_t id) {
+                const std::string &name{compiler.get_name(id)};
+                if (!name.empty())
+                    compiler.set_name(id, prefix + name);
+            }};
+
             std::vector<const spirv_cross::Resource *> sorted;
             for (const auto &resource : resources)
                 sorted.push_back(&resource);
@@ -40,11 +49,15 @@ namespace skyline::gpu::gl {
                         uniformBuffers->push_back({index, binding});
                     }
                 }
+
+                rename(resource->id);
+                if (renameTypes && renamedTypes.insert(resource->base_type_id).second)
+                    rename(resource->base_type_id);
             }
         }
     }
 
-    std::string ConvertSpirvToGlslEs(const std::vector<u32> &spirv, Shader::Backend::Bindings &bindings, std::vector<GlUniformBufferBinding> *uniformBuffers) {
+    std::string ConvertSpirvToGlslEs(const std::vector<u32> &spirv, Shader::Backend::Bindings &bindings, std::vector<GlUniformBufferBinding> *uniformBuffers, u32 stage) {
         try {
             spirv_cross::CompilerGLSL compiler{spirv.data(), spirv.size()};
 
@@ -63,10 +76,11 @@ namespace skyline::gpu::gl {
 
             // Vulkan shaders have images and samplers combined already (the compiler makes combined image samplers), a shader with them separated would need build_combined_image_samplers()
             auto resources{compiler.get_shader_resources()};
-            Rebind(compiler, resources.uniform_buffers, bindings.uniform_buffer, uniformBuffers);
-            Rebind(compiler, resources.storage_buffers, bindings.storage_buffer);
-            Rebind(compiler, resources.sampled_images, bindings.texture);
-            Rebind(compiler, resources.storage_images, bindings.image);
+            std::string prefix{"s" + std::to_string(stage) + "_"};
+            Rebind(compiler, resources.uniform_buffers, bindings.uniform_buffer, prefix, true, uniformBuffers);
+            Rebind(compiler, resources.storage_buffers, bindings.storage_buffer, prefix, true);
+            Rebind(compiler, resources.sampled_images, bindings.texture, prefix, false);
+            Rebind(compiler, resources.storage_images, bindings.image, prefix, false);
 
             return compiler.compile();
         } catch (const spirv_cross::CompilerError &e) {

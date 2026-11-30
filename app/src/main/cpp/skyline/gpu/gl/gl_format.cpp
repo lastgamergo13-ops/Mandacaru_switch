@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include <array>
+#include <cstring>
 #include <GLES3/gl32.h>
 #include "gl_format.h"
 
@@ -31,6 +32,18 @@ namespace skyline::gpu::gl {
         const GlFormat Rgba8Sint{Plain(GL_RGBA8I, GL_RGBA_INTEGER, GL_BYTE, 4, true)};
         const GlFormat Bgra8Unorm{Plain(GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, 4, false, false, Swizzle::None, Conversion::SwapRedBlue)};
         const GlFormat Bgra8Srgb{Plain(GL_SRGB8_ALPHA8, GL_RGBA, GL_UNSIGNED_BYTE, 4, false, true, Swizzle::None, Conversion::SwapRedBlue)};
+        // 16 bit normalized formats are only in OpenGL ES with GL_EXT_texture_norm16 (GL_R16_EXT and GL_RG16_EXT)
+        const GlFormat R16Unorm{Plain(0x822A, GL_RED, GL_UNSIGNED_SHORT, 2, false, false, Swizzle::Gray)};
+        const GlFormat Rg16Unorm{Plain(0x822C, GL_RG, GL_UNSIGNED_SHORT, 4, false, false, Swizzle::RedGreen)};
+
+        bool HasNorm16() {
+            static const bool has{[] {
+                const auto *extensions{reinterpret_cast<const char *>(glGetString(GL_EXTENSIONS))};
+                return extensions && std::strstr(extensions, "GL_EXT_texture_norm16");
+            }()};
+            return has;
+        }
+
         const GlFormat R16Sfloat{Plain(GL_R16F, GL_RED, GL_HALF_FLOAT, 2, false, false, Swizzle::Gray)};
         const GlFormat Rg16Sfloat{Plain(GL_RG16F, GL_RG, GL_HALF_FLOAT, 4, false, false, Swizzle::RedGreen)};
         const GlFormat Rgba16Sfloat{Plain(GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT, 8)};
@@ -87,6 +100,8 @@ namespace skyline::gpu::gl {
             case F::eR8G8B8A8Sint: return &Rgba8Sint;
             case F::eB8G8R8A8Unorm: return &Bgra8Unorm;
             case F::eB8G8R8A8Srgb: return &Bgra8Srgb;
+            case F::eR16Unorm: return HasNorm16() ? &R16Unorm : nullptr;
+            case F::eR16G16Unorm: return HasNorm16() ? &Rg16Unorm : nullptr;
             case F::eR16Sfloat: return &R16Sfloat;
             case F::eR16G16Sfloat: return &Rg16Sfloat;
             case F::eR16G16B16A16Sfloat: return &Rgba16Sfloat;

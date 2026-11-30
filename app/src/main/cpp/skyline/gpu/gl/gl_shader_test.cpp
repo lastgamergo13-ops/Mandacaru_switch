@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include <algorithm>
+#include <string>
+#include <mutex>
 #include <chrono>
 #include <GLES3/gl32.h>
 #include <fmt/format.h>
@@ -8,6 +10,33 @@
 #include "gl_draw.h"
 
 namespace skyline::gpu::gl {
+    void LogFailedSpirv(u64 shaderHash, const std::vector<u32> &spirv, const std::string &error) {
+        static std::mutex logMutex;
+        static std::vector<u64> logged;
+        std::scoped_lock lock{logMutex};
+        if (spirv.empty() || logged.size() >= 4 || std::ranges::find(logged, shaderHash) != logged.end())
+            return;
+        logged.push_back(shaderHash);
+
+        constexpr char Alphabet[]{"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"};
+        const auto *bytes{reinterpret_cast<const u8 *>(spirv.data())};
+        size_t size{spirv.size() * sizeof(u32)};
+        std::string encoded;
+        for (size_t i{}; i < size; i += 3) {
+            u32 chunk{static_cast<u32>(bytes[i]) << 16 | (i + 1 < size ? static_cast<u32>(bytes[i + 1]) << 8 : 0) | (i + 2 < size ? bytes[i + 2] : 0)};
+            encoded.push_back(Alphabet[chunk >> 18 & 63]);
+            encoded.push_back(Alphabet[chunk >> 12 & 63]);
+            encoded.push_back(i + 1 < size ? Alphabet[chunk >> 6 & 63] : '=');
+            encoded.push_back(i + 2 < size ? Alphabet[chunk & 63] : '=');
+        }
+
+        constexpr size_t LineSize{240};
+        size_t lines{(encoded.size() + LineSize - 1) / LineSize};
+        LOGINF("OpenGL ES SPIR-V of the shader {:016X} that couldn't be converted ({}): {} bytes, {} line(s) of base64 follow", shaderHash, error, size, lines);
+        for (size_t i{}; i < lines; i++)
+            LOGINF("GLSPV {:016X} {}/{} {}", shaderHash, i + 1, lines, encoded.substr(i * LineSize, LineSize));
+    }
+
     GlShaderTest &GlShaderTest::Get() {
         static GlShaderTest test;
         return test;
