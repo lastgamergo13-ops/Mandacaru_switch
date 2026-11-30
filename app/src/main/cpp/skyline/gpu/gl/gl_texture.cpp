@@ -128,7 +128,7 @@ namespace skyline::gpu::gl {
         glTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri(target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        if (glFormat->isInteger) {
+        if (glFormat->isInteger || glFormat->depthStencil) {
             glTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST); // Integer textures can't be filtered
             glTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         }

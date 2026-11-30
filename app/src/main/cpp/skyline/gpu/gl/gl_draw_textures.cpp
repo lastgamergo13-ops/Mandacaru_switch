@@ -18,6 +18,32 @@ namespace skyline::gpu::gl {
         };
 
         thread_local PublishedTextures published;
+
+        struct PublishedDepth {
+            bool valid{};
+            GuestTexture guest;
+        };
+
+        thread_local PublishedDepth publishedDepth;
+    }
+
+    void PublishDepthTarget(TextureView *view) {
+        if (!GlShaderTest::Get().IsEnabled())
+            return;
+
+        publishedDepth.valid = false;
+        if (!view || !view->texture || !view->texture->guest || !view->texture->guest->format)
+            return;
+
+        publishedDepth.guest = *view->texture->guest;
+        publishedDepth.valid = true;
+    }
+
+    bool GetPublishedDepthTarget(GuestTexture &guest) {
+        if (!publishedDepth.valid)
+            return false;
+        guest = publishedDepth.guest;
+        return true;
     }
 
     void BeginPublishTextures(u32 count) {

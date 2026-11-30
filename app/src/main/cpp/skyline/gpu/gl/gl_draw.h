@@ -87,6 +87,32 @@ namespace skyline::gpu::gl {
     };
 
     /**
+     * @brief The depth render target that the Vulkan interconnect has for the draw or the clear that is running (nullptr for none): the guest texture of its view, it's what the OpenGL ES backend makes its depth render target from
+     * @note Has to be called for every draw and every clear (with nullptr if there is no depth render target) so what an earlier draw published isn't used
+     */
+    void PublishDepthTarget(TextureView *view);
+
+    /**
+     * @return If the Vulkan interconnect published a depth render target, and it is copied to 'guest'
+     */
+    bool GetPublishedDepthTarget(GuestTexture &guest);
+
+    /**
+     * @brief The depth and stencil state of a draw, in the terms of OpenGL ES
+     */
+    struct GlDepthStencilState {
+        struct Face {
+            u32 function{}, reference{}, valueMask{}, writeMask{}; //!< function is a GLenum
+            u32 fail{}, depthFail{}, pass{}; //!< The stencil operations, GLenums
+        };
+
+        bool depthTest{}, depthWrite{};
+        u32 depthFunction{}; //!< A GLenum
+        bool stencilTest{};
+        Face front, back;
+    };
+
+    /**
      * @brief Called by the Vulkan interconnect after it chose the pipeline of a draw, 'packed' is the state of that pipeline (nullptr if the draw has no pipeline)
      */
     void PublishPipelineLayout(u64 pipelineId, const interconnect::maxwell3d::PackedPipelineState *packed);
@@ -180,6 +206,9 @@ namespace skyline::gpu::gl {
         std::vector<GlUniformData> uniforms;
         std::vector<GlTextureBinding> textures;
         GlBlendState blend;
+        bool hasDepthTarget{};
+        GuestTexture depthTarget{};
+        GlDepthStencilState depthStencil;
         u8 colorMask{0xF}; //!< Bit 0 red, 1 green, 2 blue, 3 alpha
     };
 

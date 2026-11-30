@@ -14,7 +14,17 @@ namespace skyline::gpu::gl {
             a.viewType == b.viewType && a.layerCount == b.layerCount;
     }
 
+    void GlRenderTargetCache::DestroyDepthFramebuffers(const GlTexture *texture) {
+        std::erase_if(depthFramebuffers, [&](DepthFramebuffer &framebuffer) {
+            if (framebuffer.color != texture && framebuffer.depth != texture)
+                return false;
+            glDeleteFramebuffers(1, &framebuffer.framebuffer);
+            return true;
+        });
+    }
+
     void GlRenderTargetCache::Destroy(Entry &entry) {
+        DestroyDepthFramebuffers(entry.texture.get());
         if (entry.framebuffer)
             glDeleteFramebuffers(1, &entry.framebuffer);
         entry.framebuffer = 0;
@@ -80,6 +90,39 @@ namespace skyline::gpu::gl {
         }
 
         throw exception("The OpenGL ES texture isn't a render target");
+    }
+
+    u32 GlRenderTargetCache::Framebuffer(GlTexture *color, GlTexture *depth) {
+        if (!depth)
+            return Framebuffer(*color);
+
+        for (auto &framebuffer : depthFramebuffers)
+            if (framebuffer.color == color && framebuffer.depth == depth)
+                return framebuffer.framebuffer;
+
+        u32 framebuffer{};
+        glGenFramebuffers(1, &framebuffer);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
+
+        auto attach{[](GLenum attachment, GlTexture &texture) {
+            if (texture.Target() == GL_TEXTURE_2D)
+                glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, attachment, GL_TEXTURE_2D, texture.Name(), 0);
+            else
+                glFramebufferTextureLayer(GL_DRAW_FRAMEBUFFER, attachment, texture.Name(), 0, 0);
+        }};
+        if (color)
+            attach(GL_COLOR_ATTACHMENT0, *color);
+        attach(depth->Format().depthStencil == 2 ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT, *depth);
+
+        auto status{glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER)};
+        if (status != GL_FRAMEBUFFER_COMPLETE) {
+            glDeleteFramebuffers(1, &framebuffer);
+            throw exception("The OpenGL ES framebuffer of a render target with depth ({}x{} {} and {}x{} {}) isn't complete: 0x{:X}", color ? color->Width() : 0, color ? color->Height() : 0,
+                            color ? vk::to_string(color->Guest().format->vkFormat) : "no color target", depth->Width(), depth->Height(), vk::to_string(depth->Guest().format->vkFormat), status);
+        }
+
+        depthFramebuffers.push_back({color, depth, framebuffer});
+        return framebuffer;
     }
 
     GlTexture *GlRenderTargetCache::FindByAddress(const u8 *address) {

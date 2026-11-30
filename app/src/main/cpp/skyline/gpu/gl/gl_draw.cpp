@@ -417,7 +417,7 @@ namespace skyline::gpu::gl {
                 break;
         }
         u32 magFilter{control.magFilter == Filter::Linear ? static_cast<u32>(GL_LINEAR) : static_cast<u32>(GL_NEAREST)};
-        if (integerTexture) {
+        if (integerTexture && !control.depthCompareEnable) {
             minFilter = GL_NEAREST_MIPMAP_NEAREST;
             magFilter = GL_NEAREST;
         }
@@ -474,7 +474,8 @@ namespace skyline::gpu::gl {
             stats.noColorTarget++;
             return;
         }
-        GLuint framebuffer{context.renderTargets.Framebuffer(*target)}; // First: making it binds the draw framebuffer
+        GlTexture *depthTarget{command.hasDepthTarget ? context.renderTargets.FindOrCreate(command.depthTarget) : nullptr};
+        GLuint framebuffer{context.renderTargets.Framebuffer(target, depthTarget)}; // First: making it binds the draw framebuffer
 
         // Errors of earlier commands would be taken for errors of the draw
         while (glGetError() != GL_NO_ERROR) {}
@@ -486,9 +487,32 @@ namespace skyline::gpu::gl {
         // The fixed function state isn't translated yet (phase 5): the state of the draws that ran before is reset here
         glViewport(command.viewportX, command.viewportY, command.viewportWidth, command.viewportHeight);
         glDisable(GL_SCISSOR_TEST);
-        glDisable(GL_DEPTH_TEST);
-        glDisable(GL_STENCIL_TEST);
         glDisable(GL_CULL_FACE);
+        if (depthTarget) {
+            const auto &state{command.depthStencil};
+            if (state.depthTest) {
+                glEnable(GL_DEPTH_TEST);
+                glDepthFunc(state.depthFunction);
+            } else {
+                glDisable(GL_DEPTH_TEST);
+            }
+            glDepthMask(state.depthWrite ? GL_TRUE : GL_FALSE);
+
+            if (state.stencilTest && depthTarget->Format().depthStencil == 2) {
+                glEnable(GL_STENCIL_TEST);
+                glStencilFuncSeparate(GL_FRONT, state.front.function, static_cast<GLint>(state.front.reference), state.front.valueMask);
+                glStencilOpSeparate(GL_FRONT, state.front.fail, state.front.depthFail, state.front.pass);
+                glStencilMaskSeparate(GL_FRONT, state.front.writeMask);
+                glStencilFuncSeparate(GL_BACK, state.back.function, static_cast<GLint>(state.back.reference), state.back.valueMask);
+                glStencilOpSeparate(GL_BACK, state.back.fail, state.back.depthFail, state.back.pass);
+                glStencilMaskSeparate(GL_BACK, state.back.writeMask);
+            } else {
+                glDisable(GL_STENCIL_TEST);
+            }
+        } else {
+            glDisable(GL_DEPTH_TEST);
+            glDisable(GL_STENCIL_TEST);
+        }
         glColorMask((command.colorMask & 1) != 0, (command.colorMask & 2) != 0, (command.colorMask & 4) != 0, (command.colorMask & 8) != 0);
         if (command.blend.enable) {
             glEnable(GL_BLEND);
@@ -613,7 +637,7 @@ namespace skyline::gpu::gl {
                     glTexParameteri(texture->Target(), parameters[channel], static_cast<GLint>(ResolveSwizzle(binding.swizzle[channel], channel, texture->Format().swizzle)));
                 appliedSwizzle[texture->Id()] = packedSwizzle;
             }
-            glBindSampler(binding.unit, GetSampler(binding.sampler, texture->Format().isInteger));
+            glBindSampler(binding.unit, GetSampler(binding.sampler, texture->Format().isInteger || texture->Format().depthStencil != 0));
         }
         glActiveTexture(GL_TEXTURE0);
 

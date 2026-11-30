@@ -32,6 +32,17 @@ namespace skyline::gpu::gl {
         const GlFormat Rgba8Sint{Plain(GL_RGBA8I, GL_RGBA_INTEGER, GL_BYTE, 4, true)};
         const GlFormat Bgra8Unorm{Plain(GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, 4, false, false, Swizzle::None, Conversion::SwapRedBlue)};
         const GlFormat Bgra8Srgb{Plain(GL_SRGB8_ALPHA8, GL_RGBA, GL_UNSIGNED_BYTE, 4, false, true, Swizzle::None, Conversion::SwapRedBlue)};
+        constexpr GlFormat Depth(u32 internalFormat, u32 format, u32 type, u32 bytesPerPixel, u32 depthStencil) {
+            return GlFormat{internalFormat, format, type, false, false, false, Conversion::None, Swizzle::None, bytesPerPixel, depthStencil};
+        }
+
+        // The depth formats are only created as render targets (what the GPU draws): the guest layouts of the depth and stencil bits aren't the ones of OpenGL ES, so they aren't uploaded from the guest memory
+        const GlFormat D16Unorm{Depth(GL_DEPTH_COMPONENT16, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, 2, 1)};
+        const GlFormat D24Unorm{Depth(GL_DEPTH_COMPONENT24, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, 4, 1)};
+        const GlFormat D24UnormS8Uint{Depth(GL_DEPTH24_STENCIL8, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, 4, 2)};
+        const GlFormat D32Sfloat{Depth(GL_DEPTH_COMPONENT32F, GL_DEPTH_COMPONENT, GL_FLOAT, 4, 1)};
+        const GlFormat D32SfloatS8Uint{Depth(GL_DEPTH32F_STENCIL8, GL_DEPTH_STENCIL, GL_FLOAT_32_UNSIGNED_INT_24_8_REV, 8, 2)};
+
         // 16 bit normalized formats are only in OpenGL ES with GL_EXT_texture_norm16 (GL_R16_EXT and GL_RG16_EXT)
         const GlFormat R16Unorm{Plain(0x822A, GL_RED, GL_UNSIGNED_SHORT, 2, false, false, Swizzle::Gray)};
         const GlFormat Rg16Unorm{Plain(0x822C, GL_RG, GL_UNSIGNED_SHORT, 4, false, false, Swizzle::RedGreen)};
@@ -100,6 +111,11 @@ namespace skyline::gpu::gl {
             case F::eR8G8B8A8Sint: return &Rgba8Sint;
             case F::eB8G8R8A8Unorm: return &Bgra8Unorm;
             case F::eB8G8R8A8Srgb: return &Bgra8Srgb;
+            case F::eD16Unorm: return &D16Unorm;
+            case F::eX8D24UnormPack32: return &D24Unorm;
+            case F::eD24UnormS8Uint: return &D24UnormS8Uint;
+            case F::eD32Sfloat: return &D32Sfloat;
+            case F::eD32SfloatS8Uint: return &D32SfloatS8Uint;
             case F::eR16Unorm: return HasNorm16() ? &R16Unorm : nullptr;
             case F::eR16G16Unorm: return HasNorm16() ? &Rg16Unorm : nullptr;
             case F::eR16Sfloat: return &R16Sfloat;

@@ -207,6 +207,8 @@ namespace skyline::gpu::interconnect::maxwell3d {
     }
 
     void Maxwell3D::Clear(engine::ClearSurface &clearSurface) {
+        gl::PublishDepthTarget(nullptr); // The OpenGL ES backend takes the depth render target of the clear from what this publishes (below, once the depth view is known)
+
         auto scissor{GetClearScissor()};
         if (scissor.extent.width == 0 || scissor.extent.height == 0)
             return;
@@ -262,6 +264,7 @@ namespace skyline::gpu::interconnect::maxwell3d {
 
         if (clearSurface.stencilEnable || clearSurface.zEnable) {
             if (auto view{activeState.GetDepthRenderTargetForClear(ctx)}) {
+                gl::PublishDepthTarget(&*view);
                 ctx.executor.AttachTexture(&*view);
                 view->texture->MarkGpuDirty(ctx.executor.usageTracker);
 
@@ -317,6 +320,7 @@ namespace skyline::gpu::interconnect::maxwell3d {
         if (gl::GlShaderTest::Get().IsEnabled()) {
             auto *glPipeline{activeState.GetPipeline()};
             gl::PublishPipelineLayout(glPipeline ? glPipeline->glPipelineId : 0, glPipeline ? &glPipeline->sourcePackedState : nullptr);
+            gl::PublishDepthTarget(activeState.GetDepthAttachment());
         }
 
         if (hostIndexed) {

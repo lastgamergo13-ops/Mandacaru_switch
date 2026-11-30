@@ -203,6 +203,46 @@ namespace skyline::gpu::gl {
         }
     }
 
+    namespace {
+        u32 ConvertCompare(engine::CompareFunc func) {
+            u32 raw{static_cast<u32>(func)};
+            if (raw >= 0x200)
+                return raw; // The OpenGL values are the OpenGL ES ones (GL_NEVER is 0x200)
+            if (raw >= 1 && raw <= 8)
+                return 0x200 + raw - 1;
+            return GL_ALWAYS;
+        }
+
+        u32 ConvertStencilOp(engine::StencilOps::Op op) {
+            using Op = engine::StencilOps::Op;
+            switch (op) {
+                case Op::OglZero:
+                case Op::D3DZero:
+                    return GL_ZERO;
+                case Op::OglReplace:
+                case Op::D3DReplace:
+                    return GL_REPLACE;
+                case Op::OglIncrSat:
+                case Op::D3DIncrSat:
+                    return GL_INCR;
+                case Op::OglDecrSat:
+                case Op::D3DDecrSat:
+                    return GL_DECR;
+                case Op::OglInvert:
+                case Op::D3DInvert:
+                    return GL_INVERT;
+                case Op::OglIncr:
+                case Op::D3DIncr:
+                    return GL_INCR_WRAP;
+                case Op::OglDecr:
+                case Op::D3DDecr:
+                    return GL_DECR_WRAP;
+                default:
+                    return GL_KEEP;
+            }
+        }
+    }
+
     bool GlMaxwell3D::MakeColorTargetGuest(u32 targetIndex, GuestTexture &guest) {
         const auto &target{registers.colorTargets[registers.ctSelect[targetIndex]]};
         if (target.format == engine::ColorTarget::Format::Disabled)
@@ -259,8 +299,9 @@ namespace skyline::gpu::gl {
             stats.stencilClears++;
         stats.Tick();
 
-        if (!clearsColor)
-            return; // Depth and stencil clears aren't handled yet (there are no depth render targets in the OpenGL ES backend)
+        bool clearsDepthStencil{clearSurface.zEnable || clearSurface.stencilEnable};
+        if (!clearsColor && !clearsDepthStencil)
+            return;
 
         // The rectangle of the clear is the surface clip, cut by what the clear is told to respect (the same as the Vulkan interconnect does)
         i32 left{registers.surfaceClip.horizontal.x}, top{registers.surfaceClip.vertical.y};
@@ -282,32 +323,68 @@ namespace skyline::gpu::gl {
         if (right <= left || bottom <= top)
             return;
 
-        // The render target that the clear is for, described the way the Vulkan interconnect does (see ColorRenderTargetState::Flush)
-        GuestTexture guest{};
-        if (!MakeColorTargetGuest(clearSurface.mrtSelect, guest))
+        // The render targets that the clear is for: the color one is described the way the Vulkan interconnect does (see ColorRenderTargetState::Flush), the depth one is what the Vulkan interconnect
+        // just used for its own clear
+        struct ClearParameters {
+            i32 x, y, width, height;
+            bool red, green, blue, alpha;
+            bool color, depth, stencil;
+            float depthValue;
+            u32 stencilValue;
+        } parameters{left, top, right - left, bottom - top, clearSurface.rEnable, clearSurface.gEnable, clearSurface.bEnable, clearSurface.aEnable,
+                     clearsColor, clearSurface.zEnable != 0, clearSurface.stencilEnable != 0, registers.zClearValue, registers.stencilClearValue};
+
+        GuestTexture colorGuest{};
+        if (clearsColor && !MakeColorTargetGuest(clearSurface.mrtSelect, colorGuest))
+            parameters.color = false;
+
+        GuestTexture depthGuest{};
+        bool hasDepth{clearsDepthStencil && GetPublishedDepthTarget(depthGuest)};
+        if (!hasDepth) {
+            parameters.depth = false;
+            parameters.stencil = false;
+        }
+        if (!parameters.color && !hasDepth)
             return;
 
         std::array<float, 4> color;
         std::memcpy(color.data(), registers.colorClearValue.data(), sizeof(color));
 
-        struct ClearParameters {
-            i32 x, y, width, height;
-            bool red, green, blue, alpha;
-        } parameters{left, top, right - left, bottom - top, clearSurface.rEnable, clearSurface.gEnable, clearSurface.bEnable, clearSurface.aEnable};
-
-        GlCommandQueue::Get().Push([guest = std::move(guest), color, parameters](GlRenderContext &context) {
+        GlCommandQueue::Get().Push([colorGuest = std::move(colorGuest), depthGuest = std::move(depthGuest), color, parameters](GlRenderContext &context) {
             TraceCommand("clear");
-            auto *texture{context.renderTargets.FindOrCreate(guest)};
-            if (!texture)
-                return;
-
-            GLuint framebuffer{context.renderTargets.Framebuffer(*texture)};
-            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
             glEnable(GL_SCISSOR_TEST);
-            glScissor(parameters.x, parameters.y, parameters.width, parameters.height); // The rows of a guest texture are stored from the top, the same as the rows of the framebuffer of the texture, so there is no flip here
-            glColorMask(parameters.red, parameters.green, parameters.blue, parameters.alpha);
-            glClearBufferfv(GL_COLOR, 0, color.data());
-            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+            glScissor(parameters.x, parameters.y, parameters.width, parameters.height); // The rows of a guest texture are stored from the top, the same as the rows of the framebuffer of the texture, so the rectangle is used as it is
+
+            if (parameters.color) {
+                if (auto *texture{context.renderTargets.FindOrCreate(colorGuest)}) {
+                    GLuint framebuffer{context.renderTargets.Framebuffer(*texture)};
+                    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
+                    glColorMask(parameters.red, parameters.green, parameters.blue, parameters.alpha);
+                    glClearBufferfv(GL_COLOR, 0, color.data());
+                    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+                }
+            }
+
+            if (parameters.depth || parameters.stencil) {
+                if (auto *texture{context.renderTargets.FindOrCreate(depthGuest)}) {
+                    GLuint framebuffer{context.renderTargets.Framebuffer(nullptr, texture)};
+                    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
+                    bool hasStencil{texture->Format().depthStencil == 2};
+                    // The clears follow the write masks, a draw may have left them closed
+                    glDepthMask(GL_TRUE);
+                    glStencilMask(0xFFFFFFFFU);
+                    GLint stencilValue{static_cast<GLint>(parameters.stencilValue & 0xFF)};
+                    if (parameters.depth && parameters.stencil && hasStencil) {
+                        glClearBufferfi(GL_DEPTH_STENCIL, 0, parameters.depthValue, stencilValue);
+                    } else {
+                        if (parameters.depth)
+                            glClearBufferfv(GL_DEPTH, 0, &parameters.depthValue);
+                        if (parameters.stencil && hasStencil)
+                            glClearBufferiv(GL_STENCIL, 0, &stencilValue);
+                    }
+                }
+            }
+
             glDisable(GL_SCISSOR_TEST);
         });
     }
@@ -422,6 +499,27 @@ namespace skyline::gpu::gl {
 
             const auto &write{registers.ctWrites[0]};
             command->colorMask = static_cast<u8>((write.rEnable ? 1 : 0) | (write.gEnable ? 2 : 0) | (write.bEnable ? 4 : 0) | (write.aEnable ? 8 : 0));
+        }
+
+        // The depth render target and the depth and stencil state
+        command->hasDepthTarget = GetPublishedDepthTarget(command->depthTarget);
+        if (command->hasDepthTarget) {
+            auto &state{command->depthStencil};
+            state.depthTest = registers.depthTestEnable != 0;
+            state.depthWrite = registers.depthWriteEnable != 0;
+            state.depthFunction = ConvertCompare(registers.depthFunc);
+            state.stencilTest = registers.stencilTestEnable != 0;
+
+            const auto &frontOps{registers.stencilOps};
+            state.front = {ConvertCompare(frontOps.func), registers.stencilValues.funcRef, registers.stencilValues.funcMask, registers.stencilValues.mask,
+                           ConvertStencilOp(frontOps.fail), ConvertStencilOp(frontOps.zFail), ConvertStencilOp(frontOps.zPass)};
+            if (registers.twoSidedStencilTestEnable) {
+                const auto &backOps{registers.stencilBack};
+                state.back = {ConvertCompare(backOps.func), registers.backStencilValues.funcRef, registers.backStencilValues.funcMask, registers.backStencilValues.mask,
+                              ConvertStencilOp(backOps.fail), ConvertStencilOp(backOps.zFail), ConvertStencilOp(backOps.zPass)};
+            } else {
+                state.back = state.front;
+            }
         }
 
         // The textures that the shaders sample: the Vulkan interconnect bound them right before (see PublishTextureBinding)

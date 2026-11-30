@@ -46,6 +46,7 @@ namespace skyline::gpu::gl {
         Conversion conversion;
         Swizzle swizzle;
         u32 hostBytesPerPixel; //!< The size of a pixel of the uploaded data in bytes, 0 for compressed internal formats
+        u32 depthStencil{}; //!< 0 for a color format, 1 for a depth format and 2 for a depth and stencil format (the textures that are attached as the depth attachment of a framebuffer)
     };
 
     /**

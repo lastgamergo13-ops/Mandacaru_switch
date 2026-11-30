@@ -65,6 +65,17 @@ namespace skyline::gpu::gl {
         const u32 &blendStatePerTargetEnable;
         const std::array<engine::BlendPerTarget, engine::ColorTargetCount> &blendPerTargets;
         const std::array<engine::CtWrite, engine::ColorTargetCount> &ctWrites;
+        const float &zClearValue;
+        const u32 &stencilClearValue;
+        const u32 &depthTestEnable;
+        const u32 &depthWriteEnable;
+        const engine::CompareFunc &depthFunc;
+        const u32 &stencilTestEnable;
+        const engine::StencilOps &stencilOps;
+        const engine::StencilValues &stencilValues;
+        const u32 &twoSidedStencilTestEnable;
+        const engine::StencilOps &stencilBack;
+        const engine::BackStencilValues &backStencilValues;
     };
 
     class GlMaxwell3D final : public IMaxwell3DBackend {
