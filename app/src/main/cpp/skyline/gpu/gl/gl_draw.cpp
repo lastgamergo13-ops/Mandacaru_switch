@@ -97,6 +97,9 @@ namespace skyline::gpu::gl {
         layout.cullMode = static_cast<u8>(packed->cullMode);
         layout.frontFaceClockwise = packed->frontFaceClockwise;
         layout.primitiveRestart = packed->primitiveRestartEnabled;
+        layout.depthBias = packed->depthBiasEnable;
+        layout.depthClamp = packed->depthClampEnable;
+        layout.patchSize = packed->patchSize;
         for (size_t i{}; i < DrawVertexAttributeCount; i++) {
             const auto &attribute{packed->vertexAttributes[i]};
             layout.attributes[i] = {
@@ -179,8 +182,8 @@ namespace skyline::gpu::gl {
         if (!queued)
             return;
 
-        LOGINF("OpenGL ES draws so far: {} recorded, {} executed, {} with an OpenGL ES error; skipped: no pipeline {}, program not linked {}, no color target {}, topology {}, transform feedback {}, vertex format {}, unmapped memory {}, too much data {}, uniform blocks past the bindings {}; {} draw(s) flipped vertically; texture bindings {} ({} from render targets, {} unavailable)",
-               queued.load(), executed.load(), glErrors.load(), noPipeline.load(), noProgram.load(), noColorTarget.load(), unsupportedTopology.load(), transformFeedback.load(), unsupportedAttribute.load(), unmappedMemory.load(), tooLarge.load(), uniformBuffersPast.load(), flippedDraws.load(), textureBindings.load(), renderTargetTextures.load(), textureUnavailable.load());
+        LOGINF("OpenGL ES draws so far: {} recorded, {} executed, {} with an OpenGL ES error; skipped: no pipeline {}, program not linked {}, no color target {}, topology {}, transform feedback {}, vertex format {}, unmapped memory {}, too much data {}, uniform blocks past the bindings {}; {} draw(s) flipped vertically; texture bindings {} ({} from render targets, {} through another format, {} unavailable, {} of the memory of a render target that matched none); draws with: culling {}, scissor {}, blending {}, depth test {}, stencil test {}, several targets {}, only depth {}, depth bias {}, primitive restart {}, patches {}, quads converted {}",
+               queued.load(), executed.load(), glErrors.load(), noPipeline.load(), noProgram.load(), noColorTarget.load(), unsupportedTopology.load(), transformFeedback.load(), unsupportedAttribute.load(), unmappedMemory.load(), tooLarge.load(), uniformBuffersPast.load(), flippedDraws.load(), textureBindings.load(), renderTargetTextures.load(), relaxedRenderTargetTextures.load(), textureUnavailable.load(), textureMemoryMismatches.load(), culledDraws.load(), scissoredDraws.load(), blendedDraws.load(), depthTestedDraws.load(), stencilTestedDraws.load(), multiTargetDraws.load(), depthOnlyDraws.load(), depthBiasDraws.load(), restartDraws.load(), patchDraws.load(), convertedQuadDraws.load());
     }
 
     bool MakeVertexAttribute(const GlPipelineLayout::Attribute &source, GlVertexAttribute &attribute) {
@@ -297,7 +300,9 @@ namespace skyline::gpu::gl {
                 return GL_TRIANGLES_ADJACENCY;
             case engine::DrawTopology::TriangleStripAdjcy:
                 return GL_TRIANGLE_STRIP_ADJACENCY;
-            default: // Quads, quad strips and polygons need a conversion (phase 5), patches need tessellation
+            case engine::DrawTopology::Patch:
+                return GL_PATCHES;
+            default: // Quads, quad strips and polygons are converted to triangles by the backend before this
                 return 0xFFFFFFFFU;
         }
     }
@@ -558,6 +563,62 @@ namespace skyline::gpu::gl {
             }
         }
 
+        // Tessellation: the patches have as many control points as the pipeline says
+        if (command.mode == GL_PATCHES) {
+            glPatchParameteri(GL_PATCH_VERTICES, static_cast<GLint>(std::max<u32>(command.patchSize, 1)));
+            stats.patchDraws++;
+        }
+
+        // Depth clamp: only with GL_EXT_depth_clamp
+        static const bool hasDepthClamp{[] {
+            const auto *extensions{reinterpret_cast<const char *>(glGetString(GL_EXTENSIONS))};
+            return extensions && std::strstr(extensions, "GL_EXT_depth_clamp") != nullptr;
+        }()};
+        constexpr GLenum DepthClampEnum{0x864F}; // GL_DEPTH_CLAMP_EXT
+        if (hasDepthClamp) {
+            if (command.depthClampEnable)
+                glEnable(DepthClampEnum);
+            else
+                glDisable(DepthClampEnum);
+        }
+
+        // What the draws use (the log says how many of each)
+        if (command.cullEnable)
+            stats.culledDraws++;
+        if (command.scissorEnable)
+            stats.scissoredDraws++;
+        if (command.depthBiasEnable)
+            stats.depthBiasDraws++;
+        if (command.primitiveRestart && command.indexed)
+            stats.restartDraws++;
+        if (command.colorTargetCount > 1)
+            stats.multiTargetDraws++;
+        if (!firstTarget)
+            stats.depthOnlyDraws++;
+        if (depthTarget && command.depthStencil.depthTest)
+            stats.depthTestedDraws++;
+        if (depthTarget && command.depthStencil.stencilTest)
+            stats.stencilTestedDraws++;
+        for (u32 i{}; i < command.colorTargetCount; i++)
+            if (colorTargets[i] && command.blends[i].enable) {
+                stats.blendedDraws++;
+                break;
+            }
+        for (u32 i{}; i < command.colorTargetCount; i++)
+            if (colorTargets[i])
+                context.renderTargets.NoteUse(colorTargets[i], GlRenderTargetCache::Use::Draw);
+        if (depthTarget)
+            context.renderTargets.NoteUse(depthTarget, GlRenderTargetCache::Use::Draw);
+
+        // The depth offset of the polygons (the clamp of the offset needs an extension) and the constant color of the blending
+        if (command.depthBiasEnable) {
+            glEnable(GL_POLYGON_OFFSET_FILL);
+            glPolygonOffset(command.depthBiasSlope, command.depthBiasUnits);
+        } else {
+            glDisable(GL_POLYGON_OFFSET_FILL);
+        }
+        glBlendColor(command.blendConstants[0], command.blendConstants[1], command.blendConstants[2], command.blendConstants[3]);
+
         // Primitive restart: OpenGL ES only has the one with the biggest index of the type of the indices, what the games use
         if (command.primitiveRestart && command.indexed)
             glEnable(GL_PRIMITIVE_RESTART_FIXED_INDEX);
@@ -648,10 +709,20 @@ namespace skyline::gpu::gl {
             std::shared_ptr<GlTexture> uploaded;
             if (texture) {
                 stats.renderTargetTextures++;
+                context.renderTargets.NoteUse(texture, GlRenderTargetCache::Use::Sample);
+            } else if ((texture = context.renderTargets.FindCompatible(binding.guest))) {
+                // The same memory and size with another format (the guest samples an sRGB render target as a normalized texture, for example): the render target is still what has the image
+                stats.renderTargetTextures++;
+                stats.relaxedRenderTargetTextures++;
+                context.renderTargets.NoteUse(texture, GlRenderTargetCache::Use::SampleRelaxed);
             } else {
                 try {
                     uploaded = context.textures.FindOrCreate(binding.guest);
                     texture = uploaded.get();
+                    if (context.renderTargets.FindByAddress(binding.guest.mappings.empty() ? nullptr : binding.guest.mappings.front().data())) {
+                        stats.textureMemoryMismatches++; // The memory is the one of a render target but no render target matched: what is sampled is a copy of the guest memory, which the GPU didn't write
+                        context.renderTargets.LogMismatch(binding.guest);
+                    }
                 } catch (const std::exception &e) {
                     stats.textureUnavailable++;
                     if (loggedTextureFailures < 12) {
@@ -716,6 +787,9 @@ namespace skyline::gpu::gl {
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_STENCIL_TEST);
         glDisable(GL_PRIMITIVE_RESTART_FIXED_INDEX);
+        glDisable(GL_POLYGON_OFFSET_FILL);
+        if (hasDepthClamp)
+            glDisable(DepthClampEnum);
         for (u32 i{}; i < command.colorTargetCount; i++)
             glDisablei(GL_BLEND, i);
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);

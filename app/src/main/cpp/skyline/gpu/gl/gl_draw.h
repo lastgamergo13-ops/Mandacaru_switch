@@ -51,6 +51,9 @@ namespace skyline::gpu::gl {
         u8 cullMode{}; //!< The bits of VkCullModeFlags: 1 culls the front faces and 2 the back faces
         bool frontFaceClockwise{}; //!< With the flip of the Y axis of the shader already applied (see PackedPipelineState)
         bool primitiveRestart{};
+        bool depthBias{}; //!< If the polygons get a depth offset
+        bool depthClamp{};
+        u32 patchSize{}; //!< The control points of a patch
         std::array<Attribute, DrawVertexAttributeCount> attributes;
         std::array<Stream, DrawVertexStreamCount> streams;
     };
@@ -153,6 +156,8 @@ namespace skyline::gpu::gl {
         std::atomic<u64> uniformBuffersPast{};
         std::atomic<u64> flippedDraws{};
         std::atomic<u64> textureBindings{}, textureUnavailable{}, renderTargetTextures{};
+        std::atomic<u64> relaxedRenderTargetTextures{}, textureMemoryMismatches{}; //!< Samples of a render target through another format, and samples of the memory of a render target that no render target matched
+        std::atomic<u64> culledDraws{}, blendedDraws{}, depthTestedDraws{}, stencilTestedDraws{}, scissoredDraws{}, multiTargetDraws{}, depthOnlyDraws{}, depthBiasDraws{}, restartDraws{}, patchDraws{}, convertedQuadDraws{};
 
         static GlDrawStats &Get();
 
@@ -218,6 +223,11 @@ namespace skyline::gpu::gl {
         bool scissorEnable{};
         i32 scissorX{}, scissorY{}, scissorWidth{}, scissorHeight{};
         bool primitiveRestart{};
+        bool depthBiasEnable{};
+        bool depthClampEnable{};
+        u32 patchSize{};
+        float depthBiasUnits{}, depthBiasSlope{};
+        std::array<float, 4> blendConstants{};
         bool hasDepthTarget{};
         GuestTexture depthTarget{};
         GlDepthStencilState depthStencil;

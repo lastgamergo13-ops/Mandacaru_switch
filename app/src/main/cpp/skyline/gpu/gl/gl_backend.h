@@ -76,6 +76,9 @@ namespace skyline::gpu::gl {
         const u32 &twoSidedStencilTestEnable;
         const engine::StencilOps &stencilBack;
         const engine::BackStencilValues &backStencilValues;
+        const std::array<float, engine::BlendColorChannelCount> &blendConsts;
+        const float &depthBias;
+        const float &slopeScaleDepthBias;
     };
 
     class GlMaxwell3D final : public IMaxwell3DBackend {
@@ -150,6 +153,9 @@ namespace skyline::gpu::gl {
         void Blit(const Surface &srcSurface, const Surface &dstSurface, float srcRectX, float srcRectY, u32 dstRectWidth, u32 dstRectHeight, u32 dstRectX, u32 dstRectY, float duDx, float dvDy, SampleModeOrigin sampleOrigin, bool resolve, SampleModeFilter filter) override;
     };
 
+    /**
+     * @brief Copies and clears the memory of the guest on the host (the Vulkan interconnect does it with GPU commands that aren't run when the OpenGL ES backend does the rendering, and it only does it on the host when the buffers aren't being used by the GPU)
+     */
     class GlMaxwellDma final : public IMaxwellDmaBackend {
       public:
         void Copy(span<u8> dstMapping, span<u8> srcMapping) override;
@@ -158,7 +164,12 @@ namespace skyline::gpu::gl {
     };
 
     class GlInline2Memory final : public IInline2MemoryBackend {
+      private:
+        soc::gm20b::ChannelContext &channelCtx;
+
       public:
+        GlInline2Memory(soc::gm20b::ChannelContext &channelCtx) : channelCtx{channelCtx} {}
+
         void Upload(IOVA dst, span<u8> src) override;
     };
 

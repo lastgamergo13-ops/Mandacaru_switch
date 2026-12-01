@@ -350,6 +350,21 @@ namespace skyline::gpu::gl {
         std::array<float, 4> color;
         std::memcpy(color.data(), registers.colorClearValue.data(), sizeof(color));
 
+        // What the clears do, the first different ones (the log says the color of the clears, which tells if a black image is a clear or a draw)
+        {
+            static std::vector<std::array<u32, 6>> loggedClears;
+            std::array<u32, 6> key{};
+            std::memcpy(key.data(), color.data(), sizeof(color));
+            key[4] = parameters.color ? (colorGuest.format ? static_cast<u32>(colorGuest.format->vkFormat) : 1U) : 0U;
+            key[5] = (parameters.depth ? 1U : 0U) | (parameters.stencil ? 2U : 0U) | (hasDepth && depthGuest.format ? static_cast<u32>(depthGuest.format->vkFormat) << 2 : 0U);
+            if (loggedClears.size() < 24 && std::ranges::find(loggedClears, key) == loggedClears.end()) {
+                loggedClears.push_back(key);
+                LOGINF("OpenGL ES clear: color {} ({:.3f}, {:.3f}, {:.3f}, {:.3f}) on {}x{} {}, depth {} ({:.3f}) and stencil {} ({}) on {}", parameters.color ? "cleared" : "not cleared", color[0], color[1], color[2], color[3],
+                       colorGuest.dimensions.width, colorGuest.dimensions.height, colorGuest.format ? vk::to_string(colorGuest.format->vkFormat) : std::string{"no target"}, parameters.depth ? "cleared" : "kept", parameters.depthValue,
+                       parameters.stencil ? "cleared" : "kept", parameters.stencilValue, hasDepth && depthGuest.format ? vk::to_string(depthGuest.format->vkFormat) : std::string{"no depth target"});
+            }
+        }
+
         GlCommandQueue::Get().Push([colorGuest = std::move(colorGuest), depthGuest = std::move(depthGuest), color, parameters](GlRenderContext &context) {
             TraceCommand("clear");
             glEnable(GL_SCISSOR_TEST);
@@ -357,6 +372,7 @@ namespace skyline::gpu::gl {
 
             if (parameters.color) {
                 if (auto *texture{context.renderTargets.FindOrCreate(colorGuest)}) {
+                    context.renderTargets.NoteUse(texture, GlRenderTargetCache::Use::Clear);
                     GLuint framebuffer{context.renderTargets.Framebuffer(*texture)};
                     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
                     glColorMask(parameters.red, parameters.green, parameters.blue, parameters.alpha);
@@ -367,6 +383,7 @@ namespace skyline::gpu::gl {
 
             if (parameters.depth || parameters.stencil) {
                 if (auto *texture{context.renderTargets.FindOrCreate(depthGuest)}) {
+                    context.renderTargets.NoteUse(texture, GlRenderTargetCache::Use::Clear);
                     GLuint framebuffer{context.renderTargets.Framebuffer(nullptr, texture)};
                     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
                     bool hasStencil{texture->Format().depthStencil == 2};
@@ -416,6 +433,79 @@ namespace skyline::gpu::gl {
         if (transformFeedbackEnable) {
             drawStats.transformFeedback++;
             return;
+        }
+
+        // Quads, quad strips and polygons have no OpenGL ES primitive: they are drawn as triangles with indices that are made here
+        std::vector<u32> convertedIndices;
+        if (topology == DrawTopology::Quads || topology == DrawTopology::QuadStrip || topology == DrawTopology::Polygon) {
+            if (count > (1U << 20)) {
+                drawStats.tooLarge++;
+                return;
+            }
+
+            // The indices of the vertices of the draw (the final element of every vertex)
+            std::vector<u32> source;
+            if (!hostIndices.empty()) {
+                source.assign(hostIndices.data(), hostIndices.data() + hostIndices.size());
+            } else if (indexed) {
+                u32 size;
+                switch (registers.indexBuffer.indexSize) {
+                    case engine::IndexBuffer::IndexSize::OneByte:
+                        size = 1;
+                        break;
+                    case engine::IndexBuffer::IndexSize::TwoBytes:
+                        size = 2;
+                        break;
+                    default:
+                        size = 4;
+                        break;
+                }
+
+                std::vector<u8> raw(static_cast<size_t>(count) * size);
+                if (!ReadGuest(u64{registers.indexBuffer.address} + static_cast<u64>(first) * size, raw.size(), raw.data())) {
+                    drawStats.unmappedMemory++;
+                    return;
+                }
+                source.resize(count);
+                for (u32 i{}; i < count; i++) {
+                    u32 value{};
+                    std::memcpy(&value, raw.data() + static_cast<size_t>(i) * size, size);
+                    source[i] = value;
+                }
+            } else {
+                source.resize(count);
+                for (u32 i{}; i < count; i++)
+                    source[i] = first + i;
+            }
+            if (!hostIndices.empty() || indexed)
+                for (auto &value : source)
+                    value = static_cast<u32>(static_cast<i64>(value) + static_cast<i32>(vertexOffset));
+
+            if (topology == DrawTopology::Quads) {
+                for (size_t i{}; i + 3 < source.size(); i += 4)
+                    for (size_t index : {0, 1, 2, 0, 2, 3})
+                        convertedIndices.push_back(source[i + index]);
+            } else if (topology == DrawTopology::QuadStrip) {
+                for (size_t i{}; i + 3 < source.size(); i += 2)
+                    for (size_t index : {0, 1, 3, 0, 3, 2})
+                        convertedIndices.push_back(source[i + index]);
+            } else {
+                for (size_t i{1}; i + 1 < source.size(); i++) {
+                    convertedIndices.push_back(source[0]);
+                    convertedIndices.push_back(source[i]);
+                    convertedIndices.push_back(source[i + 1]);
+                }
+            }
+
+            if (convertedIndices.empty())
+                return;
+            topology = DrawTopology::Triangles;
+            indexed = true;
+            count = static_cast<u32>(convertedIndices.size());
+            first = 0;
+            vertexOffset = 0;
+            hostIndices = span<u32>(convertedIndices.data(), convertedIndices.size());
+            drawStats.convertedQuadDraws++;
         }
 
         u32 mode{ToGlPrimitiveMode(static_cast<u32>(topology))};
@@ -512,6 +602,12 @@ namespace skyline::gpu::gl {
         }
         command->frontFace = layout.frontFaceClockwise ? GL_CW : GL_CCW;
         command->primitiveRestart = layout.primitiveRestart;
+        command->depthClampEnable = layout.depthClamp;
+        command->patchSize = layout.patchSize;
+        command->depthBiasEnable = layout.depthBias;
+        command->depthBiasUnits = registers.depthBias / 2.0f; // The same as the Vulkan interconnect: half of the register
+        command->depthBiasSlope = registers.slopeScaleDepthBias;
+        command->blendConstants = registers.blendConsts;
 
         // The scissor of the first viewport (in the same window coordinates as the viewport)
         if (registers.scissor0.enable) {
@@ -693,16 +789,39 @@ namespace skyline::gpu::gl {
                 return;
             }
 
-            // The attributes that have the red and blue channels swapped (OpenGL ES has no BGRA vertex format): the bytes are swapped in the copy, so the shader reads the channels the right way
+            // The attributes that have the red and blue channels swapped (OpenGL ES has no BGRA vertex format): the components are swapped in the copy, so the shader reads the channels the right way
             for (u32 a{}; a < DrawVertexAttributeCount; a++) {
                 const auto &attribute{command->attributes[a]};
-                if (!attribute.enabled || attribute.stream != i || !layout.attributes[a].swapRAndB || attribute.size != 4 || (attribute.type != GL_UNSIGNED_BYTE && attribute.type != GL_BYTE))
+                if (!attribute.enabled || attribute.stream != i || !layout.attributes[a].swapRAndB || attribute.size < 3)
+                    continue;
+
+                u32 componentSize{};
+                switch (attribute.type) {
+                    case GL_BYTE:
+                    case GL_UNSIGNED_BYTE:
+                        componentSize = 1;
+                        break;
+                    case GL_SHORT:
+                    case GL_UNSIGNED_SHORT:
+                    case GL_HALF_FLOAT:
+                        componentSize = 2;
+                        break;
+                    case GL_INT:
+                    case GL_UNSIGNED_INT:
+                    case GL_FLOAT:
+                        componentSize = 4;
+                        break;
+                    default: // The packed formats keep their channels in one word
+                        break;
+                }
+                if (!componentSize)
                     continue;
 
                 u8 *element{command->vertexData.data() + dataOffset + attribute.offset};
                 u64 count{stride ? elementCount : 1};
                 for (u64 e{}; e < count; e++, element += stride)
-                    std::swap(element[0], element[2]);
+                    for (u32 byte{}; byte < componentSize; byte++)
+                        std::swap(element[byte], element[2 * componentSize + byte]);
             }
 
             command->streams[i] = {true, static_cast<u32>(dataOffset), stride, divisor};
@@ -884,10 +1003,22 @@ namespace skyline::gpu::gl {
         stats.dmaCopies++;
         stats.dmaCopyBytes += srcMapping.size();
         stats.Tick();
+
+        // Done on the host, in the guest memory: the data is there for everything that reads it later (the OpenGL ES backend reads the guest memory when it needs a texture or a vertex)
+        size_t size{std::min(dstMapping.size(), srcMapping.size())};
+        if (size && dstMapping.data() && srcMapping.data())
+            std::memmove(dstMapping.data(), srcMapping.data(), size);
     }
 
     void GlMaxwellDma::Clear(span<u8> mapping, u32 value) {
         GlStats::Get().dmaClears++;
+
+        if (!mapping.data())
+            return;
+        auto *words{reinterpret_cast<u8 *>(mapping.data())};
+        size_t size{mapping.size()};
+        for (size_t i{}; i + sizeof(u32) <= size; i += sizeof(u32))
+            std::memcpy(words + i, &value, sizeof(u32));
     }
 
     void GlInline2Memory::Upload(IOVA dst, span<u8> src) {
@@ -895,6 +1026,16 @@ namespace skyline::gpu::gl {
         stats.uploads++;
         stats.uploadBytes += src.size();
         stats.Tick();
+
+        auto dstMappings{channelCtx.asCtx->gmmu.TranslateRange(dst, src.size())};
+        size_t offset{};
+        for (const auto &mapping : dstMappings) {
+            size_t size{std::min<size_t>(mapping.size(), src.size() - offset)};
+            if (mapping.data() == nullptr)
+                break;
+            std::memcpy(mapping.data(), src.data() + offset, size);
+            offset += size;
+        }
     }
 
     void GlKeplerCompute::Dispatch(const QMD &qmd) {

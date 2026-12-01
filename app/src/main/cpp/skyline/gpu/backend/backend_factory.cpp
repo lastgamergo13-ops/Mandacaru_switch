@@ -32,6 +32,6 @@ namespace skyline::gpu {
         auto vulkan{std::make_unique<interconnect::Inline2Memory>(*state.gpu, channelCtx)};
         if (!UsesOpenGl(state))
             return vulkan;
-        return std::make_unique<gl::TeeInline2Memory>(std::move(vulkan), std::make_unique<gl::GlInline2Memory>());
+        return std::make_unique<gl::TeeInline2Memory>(std::move(vulkan), std::make_unique<gl::GlInline2Memory>(channelCtx));
     }
 }

@@ -22,6 +22,9 @@ namespace skyline::gpu::gl {
             GuestTexture guest;
             std::unique_ptr<GlTexture> texture;
             u32 framebuffer{}; //!< A framebuffer with the texture as the first color attachment, 0 until it's needed
+            u64 draws{}, clears{}, sampled{}, sampledRelaxed{}; //!< What happened to the render target since the last report of LogActivity()
+            u64 totalDraws{}, totalClears{};
+            bool presented{}; //!< If it was the image that was shown on the screen since the last report
 
             Entry(const GuestTexture &guest) : guest{guest} {}
         };
@@ -40,6 +43,14 @@ namespace skyline::gpu::gl {
 
         static bool Matches(const GuestTexture &a, const GuestTexture &b);
 
+        /**
+         * @return If a texture of the guest that samples the memory of a render target can use the render target even if it isn't the same texture: the same memory, the same size and a format of the same
+         *         size (the guest samples an sRGB render target as a normalized one and the other way, for example)
+         */
+        static bool Compatible(const GuestTexture &render, const GuestTexture &sampled);
+
+        i64 lastReportMs{};
+
         void Destroy(Entry &entry);
 
       public:
@@ -54,6 +65,29 @@ namespace skyline::gpu::gl {
          * @return The render target that was created for a guest texture, nullptr if there isn't one
          */
         GlTexture *Find(const GuestTexture &guest);
+
+        enum class Use { Draw, Clear, Sample, SampleRelaxed, Present };
+
+        /**
+         * @brief Counts what a render target is used for, LogActivity() writes it to the log
+         */
+        void NoteUse(const GlTexture *texture, Use use);
+
+        /**
+         * @return The render target that a texture of the guest can sample when no render target is the exact texture (see Compatible), nullptr if there isn't one
+         */
+        GlTexture *FindCompatible(const GuestTexture &sampled);
+
+        /**
+         * @brief Writes to the log (every 5 seconds) the render targets that were used, how many times, and the color of some of their pixels (it reads the texture back, so the log can say if an image is black)
+         * @note Changes the read framebuffer binding
+         */
+        void LogActivity();
+
+        /**
+         * @brief Writes to the log the render targets that exist at the same memory as a texture of the guest that no render target matched (the first few times), so the difference can be seen
+         */
+        void LogMismatch(const GuestTexture &sampled);
 
         /**
          * @return A framebuffer with the texture as the first color attachment

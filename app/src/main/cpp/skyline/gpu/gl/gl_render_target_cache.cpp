@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <GLES3/gl32.h>
 #include <common.h>
+#include <fmt/format.h>
 #include "gl_render_target_cache.h"
 
 namespace skyline::gpu::gl {
@@ -12,6 +15,120 @@ namespace skyline::gpu::gl {
             a.dimensions == b.dimensions && a.format == b.format &&
             a.tileConfig.mode == b.tileConfig.mode && a.tileConfig.blockHeight == b.tileConfig.blockHeight && a.tileConfig.blockDepth == b.tileConfig.blockDepth && a.tileConfig.pitch == b.tileConfig.pitch &&
             a.viewType == b.viewType && a.layerCount == b.layerCount;
+    }
+
+    bool GlRenderTargetCache::Compatible(const GuestTexture &render, const GuestTexture &sampled) {
+        return !render.mappings.empty() && !sampled.mappings.empty() &&
+            render.mappings.front().data() == sampled.mappings.front().data() && render.dimensions == sampled.dimensions && render.format && sampled.format &&
+            render.format->bpb == sampled.format->bpb && render.viewType == sampled.viewType && render.layerCount == sampled.layerCount;
+    }
+
+    GlTexture *GlRenderTargetCache::FindCompatible(const GuestTexture &sampled) {
+        for (auto it{entries.rbegin()}; it != entries.rend(); ++it) // The newest first
+            if (Compatible((*it)->guest, sampled))
+                return (*it)->texture.get();
+        return nullptr;
+    }
+
+    void GlRenderTargetCache::NoteUse(const GlTexture *texture, Use use) {
+        for (auto &entry : entries) {
+            if (entry->texture.get() != texture)
+                continue;
+
+            switch (use) {
+                case Use::Draw:
+                    entry->draws++;
+                    entry->totalDraws++;
+                    break;
+                case Use::Clear:
+                    entry->clears++;
+                    entry->totalClears++;
+                    break;
+                case Use::Sample:
+                    entry->sampled++;
+                    break;
+                case Use::SampleRelaxed:
+                    entry->sampledRelaxed++;
+                    break;
+                case Use::Present:
+                    entry->presented = true;
+                    break;
+            }
+            return;
+        }
+    }
+
+    void GlRenderTargetCache::LogMismatch(const GuestTexture &sampled) {
+        static u32 logged{};
+        if (logged >= 24 || sampled.mappings.empty() || !sampled.format)
+            return;
+
+        for (auto &entry : entries) {
+            const auto &render{entry->guest};
+            if (render.mappings.empty() || !render.format || render.mappings.front().data() != sampled.mappings.front().data())
+                continue;
+
+            logged++;
+            LOGINF("OpenGL ES: a texture samples the memory of a render target but doesn't match it: sampled {}x{} {} (bpb {}, view type {}, {} layer(s), tiling {}, {} mapping(s)), render target {}x{} {} (bpb {}, view type {}, {} layer(s), tiling {}, {} mapping(s))",
+                   sampled.dimensions.width, sampled.dimensions.height, vk::to_string(sampled.format->vkFormat), sampled.format->bpb, vk::to_string(sampled.viewType), sampled.layerCount, static_cast<u32>(sampled.tileConfig.mode), sampled.mappings.size(),
+                   render.dimensions.width, render.dimensions.height, vk::to_string(render.format->vkFormat), render.format->bpb, vk::to_string(render.viewType), render.layerCount, static_cast<u32>(render.tileConfig.mode), render.mappings.size());
+            return;
+        }
+    }
+
+    void GlRenderTargetCache::LogActivity() {
+        i64 nowMs{std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()};
+        if (nowMs - lastReportMs < 5000)
+            return;
+        lastReportMs = nowMs;
+
+        u32 reported{};
+        for (auto &entry : entries) {
+            if (!entry->draws && !entry->clears && !entry->sampled && !entry->sampledRelaxed && !entry->presented)
+                continue;
+            if (++reported > 14)
+                break;
+
+            // The color of 9 pixels (a 3x3 grid): enough to tell a black or a flat image from a real one
+            std::string pixels;
+            auto &texture{*entry->texture};
+            bool readable{texture.Format().depthStencil == 0 && !texture.Format().isInteger};
+            if (readable) {
+                while (glGetError() != GL_NO_ERROR) {}
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, Framebuffer(texture));
+                float sum[4]{};
+                u32 type{texture.Format().type};
+                bool isFloat{type == GL_FLOAT || type == GL_HALF_FLOAT || type == GL_UNSIGNED_INT_10F_11F_11F_REV}; // OpenGL ES only reads floats from floating point buffers, the rest is read as bytes
+                for (u32 row{}; row < 3; row++) {
+                    for (u32 column{}; column < 3; column++) {
+                        float rgba[4]{};
+                        GLint x{static_cast<GLint>((column * 2 + 1) * texture.Width() / 6)}, y{static_cast<GLint>((row * 2 + 1) * texture.Height() / 6)};
+                        if (isFloat) {
+                            glReadPixels(x, y, 1, 1, GL_RGBA, GL_FLOAT, rgba);
+                        } else {
+                            u8 bytes[4]{};
+                            glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, bytes);
+                            for (u32 i{}; i < 4; i++)
+                                rgba[i] = static_cast<float>(bytes[i]) / 255.0f;
+                        }
+                        for (u32 i{}; i < 4; i++)
+                            sum[i] += rgba[i] / 9.0f;
+                        if (row == 1 && column == 1)
+                            pixels += fmt::format("center ({:.3f}, {:.3f}, {:.3f}, {:.3f}), ", rgba[0], rgba[1], rgba[2], rgba[3]);
+                    }
+                }
+                pixels += fmt::format("average of 9 ({:.3f}, {:.3f}, {:.3f}, {:.3f})", sum[0], sum[1], sum[2], sum[3]);
+                if (glGetError() != GL_NO_ERROR)
+                    pixels = "the pixels couldn't be read";
+            } else {
+                pixels = "not read (depth or integer format)";
+            }
+
+            LOGINF("OpenGL ES render target {}x{} {} at {}: {} draw(s), {} clear(s), sampled {} time(s) ({} through a compatible format), {}{}", texture.Width(), texture.Height(), vk::to_string(entry->guest.format->vkFormat),
+                   fmt::ptr(entry->guest.mappings.front().data()), entry->draws, entry->clears, entry->sampled + entry->sampledRelaxed, entry->sampledRelaxed, pixels, entry->presented ? " <- the image that is presented" : "");
+            entry->draws = entry->clears = entry->sampled = entry->sampledRelaxed = 0;
+            entry->presented = false;
+        }
     }
 
     void GlRenderTargetCache::DestroyDepthFramebuffers(const GlTexture *texture) {

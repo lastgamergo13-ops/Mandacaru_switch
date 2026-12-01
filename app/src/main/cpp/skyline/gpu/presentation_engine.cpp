@@ -507,6 +507,7 @@ namespace skyline::gpu {
             presented = renderTargets->FindByAddress(frame.textureView->texture->guest->mappings.front().data());
 
         if (presented) {
+            renderTargets->NoteUse(presented, gl::GlRenderTargetCache::Use::Present);
             gl::TraceStage("copying the presented texture to the screen");
             GLuint presentedFramebuffer{renderTargets->Framebuffer(*presented)}; // First: making it binds the draw framebuffer
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
@@ -521,6 +522,9 @@ namespace skyline::gpu {
         }
         gl::TraceStage("drawing the texture gallery");
         gallery->Draw(width, height, glFrameCounter++, presented != nullptr);
+        gl::TraceStage("writing the render target report to the log");
+        renderTargets->LogActivity();
+        glBindFramebuffer(GL_FRAMEBUFFER, 0); // The report binds the framebuffers of the render targets
         gl::TraceStage("eglSwapBuffers");
         egl->SwapBuffers();
         gl::TraceStage("frame presented");
