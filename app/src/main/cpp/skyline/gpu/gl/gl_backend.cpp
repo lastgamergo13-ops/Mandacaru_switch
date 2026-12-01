@@ -427,9 +427,13 @@ namespace skyline::gpu::gl {
         auto command{std::make_shared<GlDrawCommand>()};
         command->pipelineId = layout.pipelineId;
         command->mode = mode;
-        if (!MakeColorTargetGuest(0, command->colorTarget)) {
-            drawStats.noColorTarget++; // A draw that only writes depth, or one to a render target that isn't mapped (depth render targets aren't handled yet)
-            return;
+        // The color render targets by slot (a slot that has no render target, or one that isn't mapped, stays empty)
+        u32 colorSlots{std::min<u32>(registers.ctSelect.count, 8)};
+        for (u32 i{}; i < colorSlots; i++) {
+            if (MakeColorTargetGuest(i, command->colorTargets[i])) {
+                command->hasColorTarget[i] = true;
+                command->colorTargetCount = i + 1;
+            }
         }
 
         // The viewport, converted the way the Vulkan interconnect does (see ConvertViewport): the guest uses an origin at the lower left and the Vulkan viewport is flipped to match, which is a negative height
@@ -477,28 +481,45 @@ namespace skyline::gpu::gl {
             command->viewportHeight = static_cast<i32>(std::lround(height));
         }
 
-        // The blend state and the color write mask of the render target 0 (the other render targets aren't drawn to yet)
-        {
+        // The blend state and the color write mask of every color render target
+        for (u32 i{}; i < command->colorTargetCount; i++) {
             bool perTarget{registers.blendStatePerTargetEnable != 0};
-            bool enabled{registers.blend.enable[0] != 0};
-            bool separateAlpha{perTarget ? registers.blendPerTargets[0].seperateForAlpha : registers.blend.seperateForAlpha};
-            auto colorOp{perTarget ? registers.blendPerTargets[0].colorOp : registers.blend.colorOp};
-            auto colorSource{perTarget ? registers.blendPerTargets[0].colorSourceCoeff : registers.blend.colorSourceCoeff};
-            auto colorDestination{perTarget ? registers.blendPerTargets[0].colorDestCoeff : registers.blend.colorDestCoeff};
-            auto alphaOp{perTarget ? registers.blendPerTargets[0].alphaOp : registers.blend.alphaOp};
-            auto alphaSource{perTarget ? registers.blendPerTargets[0].alphaSourceCoeff : registers.blend.alphaSourceCoeff};
-            auto alphaDestination{perTarget ? registers.blendPerTargets[0].alphaDestCoeff : registers.blend.alphaDestCoeff};
+            bool separateAlpha{perTarget ? registers.blendPerTargets[i].seperateForAlpha : registers.blend.seperateForAlpha};
+            auto colorOp{perTarget ? registers.blendPerTargets[i].colorOp : registers.blend.colorOp};
+            auto colorSource{perTarget ? registers.blendPerTargets[i].colorSourceCoeff : registers.blend.colorSourceCoeff};
+            auto colorDestination{perTarget ? registers.blendPerTargets[i].colorDestCoeff : registers.blend.colorDestCoeff};
+            auto alphaOp{perTarget ? registers.blendPerTargets[i].alphaOp : registers.blend.alphaOp};
+            auto alphaSource{perTarget ? registers.blendPerTargets[i].alphaSourceCoeff : registers.blend.alphaSourceCoeff};
+            auto alphaDestination{perTarget ? registers.blendPerTargets[i].alphaDestCoeff : registers.blend.alphaDestCoeff};
 
-            command->blend.enable = enabled;
-            command->blend.colorOp = ConvertBlendOp(colorOp);
-            command->blend.colorSource = ConvertBlendCoeff(colorSource);
-            command->blend.colorDestination = ConvertBlendCoeff(colorDestination);
-            command->blend.alphaOp = separateAlpha ? ConvertBlendOp(alphaOp) : command->blend.colorOp;
-            command->blend.alphaSource = separateAlpha ? ConvertBlendCoeff(alphaSource) : command->blend.colorSource;
-            command->blend.alphaDestination = separateAlpha ? ConvertBlendCoeff(alphaDestination) : command->blend.colorDestination;
+            auto &blend{command->blends[i]};
+            blend.enable = registers.blend.enable[i] != 0;
+            blend.colorOp = ConvertBlendOp(colorOp);
+            blend.colorSource = ConvertBlendCoeff(colorSource);
+            blend.colorDestination = ConvertBlendCoeff(colorDestination);
+            blend.alphaOp = separateAlpha ? ConvertBlendOp(alphaOp) : blend.colorOp;
+            blend.alphaSource = separateAlpha ? ConvertBlendCoeff(alphaSource) : blend.colorSource;
+            blend.alphaDestination = separateAlpha ? ConvertBlendCoeff(alphaDestination) : blend.colorDestination;
 
-            const auto &write{registers.ctWrites[0]};
-            command->colorMask = static_cast<u8>((write.rEnable ? 1 : 0) | (write.gEnable ? 2 : 0) | (write.bEnable ? 4 : 0) | (write.aEnable ? 8 : 0));
+            const auto &write{registers.ctWrites[i]};
+            command->colorMasks[i] = static_cast<u8>((write.rEnable ? 1 : 0) | (write.gEnable ? 2 : 0) | (write.bEnable ? 4 : 0) | (write.aEnable ? 8 : 0));
+        }
+
+        // The faces: the culling mode and which faces are the front ones come from the pipeline that the Vulkan interconnect chose (the Y flip of the shader is already applied to the front face)
+        if (layout.cullMode) {
+            command->cullEnable = true;
+            command->cullFace = layout.cullMode == 3 ? GL_FRONT_AND_BACK : (layout.cullMode == 1 ? GL_FRONT : GL_BACK);
+        }
+        command->frontFace = layout.frontFaceClockwise ? GL_CW : GL_CCW;
+        command->primitiveRestart = layout.primitiveRestart;
+
+        // The scissor of the first viewport (in the same window coordinates as the viewport)
+        if (registers.scissor0.enable) {
+            command->scissorEnable = true;
+            command->scissorX = registers.scissor0.horizontal.xMin;
+            command->scissorY = registers.scissor0.vertical.yMin;
+            command->scissorWidth = std::max<i32>(static_cast<i32>(registers.scissor0.horizontal.xMax) - registers.scissor0.horizontal.xMin, 0);
+            command->scissorHeight = std::max<i32>(static_cast<i32>(registers.scissor0.vertical.yMax) - registers.scissor0.vertical.yMin, 0);
         }
 
         // The depth render target and the depth and stencil state
@@ -520,6 +541,11 @@ namespace skyline::gpu::gl {
             } else {
                 state.back = state.front;
             }
+        }
+
+        if (!command->colorTargetCount && !command->hasDepthTarget) {
+            drawStats.noColorTarget++; // A draw to render targets that aren't mapped
+            return;
         }
 
         // The textures that the shaders sample: the Vulkan interconnect bound them right before (see PublishTextureBinding)
@@ -601,6 +627,8 @@ namespace skyline::gpu::gl {
                 for (u32 i{}; i < indexCount; i++) {
                     T value;
                     std::memcpy(&value, data + static_cast<size_t>(i) * sizeof(T), sizeof(T));
+                    if (layout.primitiveRestart && value == static_cast<T>(~static_cast<T>(0)))
+                        continue; // The restart index isn't a vertex
                     minIndex = std::min<u32>(minIndex, value);
                     maxIndex = std::max<u32>(maxIndex, value);
                 }
@@ -612,7 +640,7 @@ namespace skyline::gpu::gl {
             else
                 scan.operator()<u32>();
 
-            if (!indexCount) {
+            if (!indexCount || minIndex > maxIndex) {
                 minIndex = 0;
                 maxIndex = 0;
             }
@@ -663,6 +691,18 @@ namespace skyline::gpu::gl {
             if (!ReadGuest(address, bytes, command->vertexData.data() + dataOffset)) {
                 drawStats.unmappedMemory++;
                 return;
+            }
+
+            // The attributes that have the red and blue channels swapped (OpenGL ES has no BGRA vertex format): the bytes are swapped in the copy, so the shader reads the channels the right way
+            for (u32 a{}; a < DrawVertexAttributeCount; a++) {
+                const auto &attribute{command->attributes[a]};
+                if (!attribute.enabled || attribute.stream != i || !layout.attributes[a].swapRAndB || attribute.size != 4 || (attribute.type != GL_UNSIGNED_BYTE && attribute.type != GL_BYTE))
+                    continue;
+
+                u8 *element{command->vertexData.data() + dataOffset + attribute.offset};
+                u64 count{stride ? elementCount : 1};
+                for (u64 e{}; e < count; e++, element += stride)
+                    std::swap(element[0], element[2]);
             }
 
             command->streams[i] = {true, static_cast<u32>(dataOffset), stride, divisor};

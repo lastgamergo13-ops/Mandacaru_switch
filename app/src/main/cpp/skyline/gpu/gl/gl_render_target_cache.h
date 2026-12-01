@@ -3,6 +3,7 @@
 #pragma once
 
 #include <memory>
+#include <array>
 #include <vector>
 #include "gl_texture.h"
 
@@ -28,8 +29,8 @@ namespace skyline::gpu::gl {
         std::vector<std::unique_ptr<Entry>> entries;
 
         struct DepthFramebuffer {
-            const GlTexture *color; //!< nullptr for a framebuffer that only has the depth attachment
-            const GlTexture *depth;
+            std::array<const GlTexture *, 8> colors; //!< nullptr for the attachments that aren't used
+            const GlTexture *depth; //!< nullptr for a framebuffer without depth
             u32 framebuffer;
         };
         std::vector<DepthFramebuffer> depthFramebuffers; //!< The framebuffers that have a depth attachment, they go away with the textures they use
@@ -67,6 +68,11 @@ namespace skyline::gpu::gl {
          * @note Throws skyline::exception if the framebuffer isn't complete
          */
         u32 Framebuffer(GlTexture *color, GlTexture *depth);
+
+        /**
+         * @brief Like the other overload, for several color attachments (the entries that are nullptr are left empty)
+         */
+        u32 Framebuffer(const std::array<GlTexture *, 8> &colors, GlTexture *depth);
 
         /**
          * @return The render target that was created for the guest memory that starts at 'address' (the memory of a buffer that is presented), nullptr if there isn't one

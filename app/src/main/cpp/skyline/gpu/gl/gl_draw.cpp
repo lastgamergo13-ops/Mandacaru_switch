@@ -94,6 +94,9 @@ namespace skyline::gpu::gl {
             return;
 
         layout.pipelineId = pipelineId;
+        layout.cullMode = static_cast<u8>(packed->cullMode);
+        layout.frontFaceClockwise = packed->frontFaceClockwise;
+        layout.primitiveRestart = packed->primitiveRestartEnabled;
         for (size_t i{}; i < DrawVertexAttributeCount; i++) {
             const auto &attribute{packed->vertexAttributes[i]};
             layout.attributes[i] = {
@@ -469,25 +472,49 @@ namespace skyline::gpu::gl {
             return;
         }
 
-        GlTexture *target{context.renderTargets.FindOrCreate(command.colorTarget)};
-        if (!target) {
+        // The render targets: the color ones by slot and the depth one
+        std::array<GlTexture *, 8> colorTargets{};
+        GlTexture *firstTarget{};
+        for (u32 i{}; i < command.colorTargetCount; i++) {
+            if (command.hasColorTarget[i]) {
+                colorTargets[i] = context.renderTargets.FindOrCreate(command.colorTargets[i]);
+                if (!firstTarget)
+                    firstTarget = colorTargets[i];
+            }
+        }
+        GlTexture *depthTarget{command.hasDepthTarget ? context.renderTargets.FindOrCreate(command.depthTarget) : nullptr};
+        if (!firstTarget && !depthTarget) {
             stats.noColorTarget++;
             return;
         }
-        GlTexture *depthTarget{command.hasDepthTarget ? context.renderTargets.FindOrCreate(command.depthTarget) : nullptr};
-        GLuint framebuffer{context.renderTargets.Framebuffer(target, depthTarget)}; // First: making it binds the draw framebuffer
+        GLuint framebuffer{context.renderTargets.Framebuffer(colorTargets, depthTarget)}; // First: making it binds the draw framebuffer
 
         // Errors of earlier commands would be taken for errors of the draw
         while (glGetError() != GL_NO_ERROR) {}
 
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
-        constexpr GLenum DrawBuffer{GL_COLOR_ATTACHMENT0};
-        glDrawBuffers(1, &DrawBuffer);
+        GLenum drawBuffers[8];
+        for (u32 i{}; i < 8; i++)
+            drawBuffers[i] = colorTargets[i] ? GL_COLOR_ATTACHMENT0 + i : GL_NONE;
+        glDrawBuffers(static_cast<GLsizei>(std::max<u32>(command.colorTargetCount, 1)), drawBuffers);
 
-        // The fixed function state isn't translated yet (phase 5): the state of the draws that ran before is reset here
         glViewport(command.viewportX, command.viewportY, command.viewportWidth, command.viewportHeight);
-        glDisable(GL_SCISSOR_TEST);
-        glDisable(GL_CULL_FACE);
+        if (command.scissorEnable) {
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(command.scissorX, command.scissorY, command.scissorWidth, command.scissorHeight);
+        } else {
+            glDisable(GL_SCISSOR_TEST);
+        }
+
+        // The faces: the culling and which faces are the front ones (the clip control that flips the image flips them too, like a viewport with a negative height does in Vulkan)
+        if (command.cullEnable) {
+            glEnable(GL_CULL_FACE);
+            glCullFace(command.cullFace);
+            glFrontFace(command.frontFace);
+        } else {
+            glDisable(GL_CULL_FACE);
+        }
+
         if (depthTarget) {
             const auto &state{command.depthStencil};
             if (state.depthTest) {
@@ -513,14 +540,29 @@ namespace skyline::gpu::gl {
             glDisable(GL_DEPTH_TEST);
             glDisable(GL_STENCIL_TEST);
         }
-        glColorMask((command.colorMask & 1) != 0, (command.colorMask & 2) != 0, (command.colorMask & 4) != 0, (command.colorMask & 8) != 0);
-        if (command.blend.enable) {
-            glEnable(GL_BLEND);
-            glBlendEquationSeparate(command.blend.colorOp, command.blend.alphaOp);
-            glBlendFuncSeparate(command.blend.colorSource, command.blend.colorDestination, command.blend.alphaSource, command.blend.alphaDestination);
-        } else {
-            glDisable(GL_BLEND);
+
+        // Blending and the color write mask of every color render target
+        for (u32 i{}; i < command.colorTargetCount; i++) {
+            if (!colorTargets[i])
+                continue;
+
+            u8 mask{command.colorMasks[i]};
+            glColorMaski(i, (mask & 1) != 0, (mask & 2) != 0, (mask & 4) != 0, (mask & 8) != 0);
+            const auto &blend{command.blends[i]};
+            if (blend.enable) {
+                glEnablei(GL_BLEND, i);
+                glBlendEquationSeparatei(i, blend.colorOp, blend.alphaOp);
+                glBlendFuncSeparatei(i, blend.colorSource, blend.colorDestination, blend.alphaSource, blend.alphaDestination);
+            } else {
+                glDisablei(GL_BLEND, i);
+            }
         }
+
+        // Primitive restart: OpenGL ES only has the one with the biggest index of the type of the indices, what the games use
+        if (command.primitiveRestart && command.indexed)
+            glEnable(GL_PRIMITIVE_RESTART_FIXED_INDEX);
+        else
+            glDisable(GL_PRIMITIVE_RESTART_FIXED_INDEX);
 
         auto clipControl{GetClipControl()};
         if (clipControl)
@@ -661,12 +703,23 @@ namespace skyline::gpu::gl {
             if (loggedErrors < 12) {
                 loggedErrors++;
                 LOGINF("OpenGL ES draw failed with error 0x{:X}: pipeline {}, mode 0x{:X}, {} {}, {} instance(s), base vertex {}, {} byte(s) of vertices, target {}x{}", error, command.pipelineId, command.mode,
-                       command.indexed ? "indexed count" : "count", command.count, command.instanceCount, command.baseVertex, command.vertexData.size(), target->Width(), target->Height());
+                       command.indexed ? "indexed count" : "count", command.count, command.instanceCount, command.baseVertex, command.vertexData.size(), firstTarget ? firstTarget->Width() : 0, firstTarget ? firstTarget->Height() : 0);
             }
             while (glGetError() != GL_NO_ERROR) {}
         } else {
             stats.executed++;
         }
+
+        // The rest of the backend (the gallery, the blits, the clears) draws with the default state
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_CULL_FACE);
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_STENCIL_TEST);
+        glDisable(GL_PRIMITIVE_RESTART_FIXED_INDEX);
+        for (u32 i{}; i < command.colorTargetCount; i++)
+            glDisablei(GL_BLEND, i);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+
         TraceDraw(command, "done");
     }
 }

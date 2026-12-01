@@ -48,6 +48,9 @@ namespace skyline::gpu::gl {
         };
 
         u64 pipelineId{}; //!< 0 if the draw has no pipeline
+        u8 cullMode{}; //!< The bits of VkCullModeFlags: 1 culls the front faces and 2 the back faces
+        bool frontFaceClockwise{}; //!< With the flip of the Y axis of the shader already applied (see PackedPipelineState)
+        bool primitiveRestart{};
         std::array<Attribute, DrawVertexAttributeCount> attributes;
         std::array<Stream, DrawVertexStreamCount> streams;
     };
@@ -189,7 +192,9 @@ namespace skyline::gpu::gl {
      */
     struct GlDrawCommand {
         u64 pipelineId{};
-        GuestTexture colorTarget{};
+        std::array<GuestTexture, 8> colorTargets{}; //!< The color render targets by slot (the ones that have 'hasColorTarget')
+        std::array<bool, 8> hasColorTarget{};
+        u32 colorTargetCount{}; //!< The slots that the draw has (the highest slot that has a render target plus one)
         i32 viewportX{}, viewportY{}, viewportWidth{}, viewportHeight{};
         bool flipY{}; //!< If the image is flipped vertically (the Vulkan viewport has a negative height), done with GL_EXT_clip_control
         float minDepth{0.0f}, maxDepth{1.0f};
@@ -205,11 +210,17 @@ namespace skyline::gpu::gl {
         std::array<GlVertexStream, DrawVertexStreamCount> streams;
         std::vector<GlUniformData> uniforms;
         std::vector<GlTextureBinding> textures;
-        GlBlendState blend;
+        std::array<GlBlendState, 8> blends;
+        std::array<u8, 8> colorMasks{0xF, 0xF, 0xF, 0xF, 0xF, 0xF, 0xF, 0xF}; //!< Per slot: bit 0 red, 1 green, 2 blue, 3 alpha
+        bool cullEnable{};
+        u32 cullFace{}; //!< A GLenum
+        u32 frontFace{}; //!< A GLenum
+        bool scissorEnable{};
+        i32 scissorX{}, scissorY{}, scissorWidth{}, scissorHeight{};
+        bool primitiveRestart{};
         bool hasDepthTarget{};
         GuestTexture depthTarget{};
         GlDepthStencilState depthStencil;
-        u8 colorMask{0xF}; //!< Bit 0 red, 1 green, 2 blue, 3 alpha
     };
 
     /**

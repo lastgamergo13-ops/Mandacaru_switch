@@ -16,7 +16,10 @@ namespace skyline::gpu::gl {
 
     void GlRenderTargetCache::DestroyDepthFramebuffers(const GlTexture *texture) {
         std::erase_if(depthFramebuffers, [&](DepthFramebuffer &framebuffer) {
-            if (framebuffer.color != texture && framebuffer.depth != texture)
+            bool uses{framebuffer.depth == texture};
+            for (auto color : framebuffer.colors)
+                uses = uses || color == texture;
+            if (!uses)
                 return false;
             glDeleteFramebuffers(1, &framebuffer.framebuffer);
             return true;
@@ -93,12 +96,26 @@ namespace skyline::gpu::gl {
     }
 
     u32 GlRenderTargetCache::Framebuffer(GlTexture *color, GlTexture *depth) {
-        if (!depth)
-            return Framebuffer(*color);
+        std::array<GlTexture *, 8> colors{};
+        colors[0] = color;
+        return Framebuffer(colors, depth);
+    }
 
-        for (auto &framebuffer : depthFramebuffers)
-            if (framebuffer.color == color && framebuffer.depth == depth)
+    u32 GlRenderTargetCache::Framebuffer(const std::array<GlTexture *, 8> &colors, GlTexture *depth) {
+        size_t colorCount{};
+        for (auto color : colors)
+            colorCount += color != nullptr;
+
+        if (!depth && colorCount == 1 && colors[0])
+            return Framebuffer(*colors[0]); // The framebuffer that every render target has
+
+        for (auto &framebuffer : depthFramebuffers) {
+            bool same{framebuffer.depth == depth};
+            for (size_t i{}; same && i < colors.size(); i++)
+                same = framebuffer.colors[i] == colors[i];
+            if (same)
                 return framebuffer.framebuffer;
+        }
 
         u32 framebuffer{};
         glGenFramebuffers(1, &framebuffer);
@@ -110,18 +127,24 @@ namespace skyline::gpu::gl {
             else
                 glFramebufferTextureLayer(GL_DRAW_FRAMEBUFFER, attachment, texture.Name(), 0, 0);
         }};
-        if (color)
-            attach(GL_COLOR_ATTACHMENT0, *color);
-        attach(depth->Format().depthStencil == 2 ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT, *depth);
+        for (size_t i{}; i < colors.size(); i++)
+            if (colors[i])
+                attach(GL_COLOR_ATTACHMENT0 + static_cast<GLenum>(i), *colors[i]);
+        if (depth)
+            attach(depth->Format().depthStencil == 2 ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT, *depth);
 
         auto status{glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER)};
         if (status != GL_FRAMEBUFFER_COMPLETE) {
             glDeleteFramebuffers(1, &framebuffer);
-            throw exception("The OpenGL ES framebuffer of a render target with depth ({}x{} {} and {}x{} {}) isn't complete: 0x{:X}", color ? color->Width() : 0, color ? color->Height() : 0,
-                            color ? vk::to_string(color->Guest().format->vkFormat) : "no color target", depth->Width(), depth->Height(), vk::to_string(depth->Guest().format->vkFormat), status);
+            throw exception("The OpenGL ES framebuffer of {} color render target(s) and {} isn't complete: 0x{:X}", colorCount, depth ? vk::to_string(depth->Guest().format->vkFormat) : "no depth target", status);
         }
 
-        depthFramebuffers.push_back({color, depth, framebuffer});
+        DepthFramebuffer entry{};
+        for (size_t i{}; i < colors.size(); i++)
+            entry.colors[i] = colors[i];
+        entry.depth = depth;
+        entry.framebuffer = framebuffer;
+        depthFramebuffers.push_back(entry);
         return framebuffer;
     }
 
