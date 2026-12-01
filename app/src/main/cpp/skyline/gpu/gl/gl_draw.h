@@ -93,6 +93,21 @@ namespace skyline::gpu::gl {
     };
 
     /**
+     * @brief Called by the Vulkan interconnect when it has the pipeline of a compute dispatch (the id is the one that GlShaderTest knows the pipeline by)
+     */
+    void PublishComputePipeline(u64 pipelineId);
+
+    /**
+     * @return The pipeline of the compute dispatch that the Vulkan interconnect just prepared, 0 if there is none
+     */
+    u64 GetPublishedComputePipeline();
+
+    /**
+     * @brief Counts a compute dispatch, the report of GlDrawStats writes what dispatches there were (pipeline, grid size) to the log
+     */
+    void NoteComputeDispatch(u64 pipelineId, u32 gridX, u32 gridY, u32 gridZ);
+
+    /**
      * @brief The depth render target that the Vulkan interconnect has for the draw or the clear that is running (nullptr for none): the guest texture of its view, it's what the OpenGL ES backend makes its depth render target from
      * @note Has to be called for every draw and every clear (with nullptr if there is no depth render target) so what an earlier draw published isn't used
      */

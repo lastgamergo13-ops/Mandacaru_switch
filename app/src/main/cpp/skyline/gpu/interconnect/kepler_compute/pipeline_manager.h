@@ -50,6 +50,8 @@ namespace skyline::gpu::interconnect::kepler_compute {
 
         PackedPipelineState sourcePackedState;
 
+        u64 glPipelineId{}; //!< The id that the OpenGL ES backend knows the pipeline by (see gl::GlShaderTest), 0 if it doesn't
+
         Pipeline(InterconnectContext &ctx, Textures &textures, ConstantBufferSet &constantBuffers, const PackedPipelineState &packedState, const ShaderBinary &shaderBinary);
 
         /**

@@ -5,10 +5,59 @@
 #include <gpu/interconnect/command_executor.h>
 #include <gpu/interconnect/common/pipeline.inc>
 #include <gpu/shader_manager.h>
+#include <gpu/gl/gl_shader_test.h>
+#include <gpu/gl/gl_draw.h>
+#include <gpu/gl/spirv_to_glsl.h>
 #include <gpu.h>
 #include "pipeline_manager.h"
 
 namespace skyline::gpu::interconnect::kepler_compute {
+    /**
+     * @brief The id that the OpenGL ES backend knows a compute pipeline by: the hash of the shader with the top bit set (the ids of the graphics pipelines are counted from 1)
+     */
+    static u64 GlComputePipelineId(const PackedPipelineState &packedState) {
+        return 0x8000000000000000ULL | static_cast<u64>(packedState.shaderHash);
+    }
+
+    /**
+     * @brief Makes the GLSL ES of a compute shader for the OpenGL ES backend, which compiles and links it, and writes to the log what the shader uses (so what the dispatch of the backend needs can be seen)
+     * @note The SPIR-V is made from the same program that the Vulkan SPIR-V was made from, see the pseudo operations in the SPIR-V emitter
+     */
+    static void SubmitGlComputePipeline(InterconnectContext &ctx, const PackedPipelineState &packedState, Shader::IR::Program &program) {
+        if (!gl::GlShaderTest::Get().IsEnabled())
+            return;
+
+        const auto &info{program.info};
+        u32 imageFormatsWritten{};
+        std::string images;
+        for (const auto &image : info.image_descriptors) {
+            imageFormatsWritten += image.is_written;
+            images += fmt::format(" [format {}, type {}, {}{}{}, count {}]", static_cast<u32>(image.format), static_cast<u32>(image.type), image.is_read ? "read" : "", image.is_written ? " written" : "", image.is_integer ? " integer" : "", image.count);
+        }
+        u32 storageWritten{};
+        for (const auto &buffer : info.storage_buffers_descriptors)
+            storageWritten += buffer.is_written;
+
+        std::vector<u32> glSpirv;
+        Shader::Backend::Bindings glSpirvBindings{}, glBindings{};
+        std::vector<gl::GlShaderTest::StageSource> glStages;
+        try {
+            std::vector<gl::GlUniformBufferBinding> glUniformBuffers;
+            glSpirv = ctx.gpu.shader->EmitSpirvForGl({}, program, glSpirvBindings);
+            auto source{gl::ConvertSpirvToGlslEs(glSpirv, glBindings, &glUniformBuffers, 5)};
+            glStages.push_back({vk::ShaderStageFlagBits::eCompute, packedState.shaderHash, std::move(source), {}, 5, std::move(glUniformBuffers)});
+        } catch (const std::exception &e) {
+            gl::LogFailedSpirv(packedState.shaderHash, glSpirv, e.what());
+            glStages.push_back({vk::ShaderStageFlagBits::eCompute, packedState.shaderHash, {}, e.what(), 5, {}});
+        }
+
+        LOGINF("OpenGL ES compute shader {:016X}: workgroup {}x{}x{}, shared memory {} bytes, local memory {} bytes; {} constant buffer(s), {} storage buffer(s) ({} written), {} texture(s), {} texel buffer(s), {} image(s) ({} written){}, {} image buffer(s)",
+               packedState.shaderHash, program.workgroup_size[0], program.workgroup_size[1], program.workgroup_size[2], program.shared_memory_size, program.local_memory_size, info.constant_buffer_descriptors.size(),
+               info.storage_buffers_descriptors.size(), storageWritten, info.texture_descriptors.size(), info.texture_buffer_descriptors.size(), info.image_descriptors.size(), imageFormatsWritten, images, info.image_buffer_descriptors.size());
+
+        gl::GlShaderTest::Get().SubmitPipeline(GlComputePipelineId(packedState), std::move(glStages));
+    }
+
     static Pipeline::ShaderStage MakePipelineShader(InterconnectContext &ctx, Textures &textures, ConstantBufferSet &constantBuffers, const PackedPipelineState &packedState, const ShaderBinary &shaderBinary) {
         ctx.gpu.shader->ResetPools();
 
@@ -25,7 +74,9 @@ namespace skyline::gpu::interconnect::kepler_compute {
 
         Shader::Backend::Bindings bindings{};
 
-        return {ctx.gpu.shader->CompileShader({}, program, bindings, packedState.shaderHash), program.info};
+        Pipeline::ShaderStage stage{ctx.gpu.shader->CompileShader({}, program, bindings, packedState.shaderHash), program.info};
+        SubmitGlComputePipeline(ctx, packedState, program);
+        return stage;
     }
 
     static Pipeline::DescriptorInfo MakePipelineDescriptorInfo(const Pipeline::ShaderStage &stage) {
@@ -68,6 +119,15 @@ namespace skyline::gpu::interconnect::kepler_compute {
                                                                                const PackedPipelineState &packedState,
                                                                                const Pipeline::ShaderStage &shaderStage,
                                                                                span<vk::DescriptorSetLayoutBinding> layoutBindings) {
+        if (gl::GlShaderTest::Get().IsEnabled()) {
+            // The OpenGL ES backend dispatches the compute shaders, the Vulkan pipeline isn't made (the Vulkan driver of the test device doesn't run them either, see the quirk)
+            return Pipeline::CompiledPipeline{
+                .descriptorSetLayout = vk::raii::DescriptorSetLayout{nullptr},
+                .pipelineLayout = vk::raii::PipelineLayout{nullptr},
+                .pipeline = vk::raii::Pipeline{nullptr},
+            };
+        }
+
         vk::raii::DescriptorSetLayout descriptorSetLayout{ctx.gpu.vkDevice, vk::DescriptorSetLayoutCreateInfo{
             .flags = vk::DescriptorSetLayoutCreateFlags{ctx.gpu.traits.supportsPushDescriptors ? vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR : vk::DescriptorSetLayoutCreateFlags{}},
             .pBindings = layoutBindings.data(),
@@ -108,6 +168,7 @@ namespace skyline::gpu::interconnect::kepler_compute {
           descriptorInfo{MakePipelineDescriptorInfo(shaderStage)},
           compiledPipeline{MakeCompiledPipeline(ctx, packedState, shaderStage, descriptorInfo.descriptorSetLayoutBindings)},
           sourcePackedState{packedState} {
+        glPipelineId = GlComputePipelineId(packedState);
         storageBufferViews.resize(shaderStage.info.storage_buffers_descriptors.size());
     }
 

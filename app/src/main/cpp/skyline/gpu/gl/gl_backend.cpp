@@ -1042,5 +1042,8 @@ namespace skyline::gpu::gl {
         auto &stats{GlStats::Get()};
         stats.dispatches++;
         stats.Tick();
+
+        // The dispatch itself isn't run yet (the compute shaders are compiled and linked, and the report says what they use); only what was dispatched is counted
+        NoteComputeDispatch(GetPublishedComputePipeline(), qmd.ctaRasterWidth, qmd.ctaRasterHeight, qmd.ctaRasterDepth);
     }
 }

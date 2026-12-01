@@ -148,6 +148,9 @@ namespace skyline::gpu::gl {
             case vk::ShaderStageFlagBits::eFragment:
                 type = GL_FRAGMENT_SHADER;
                 break;
+            case vk::ShaderStageFlagBits::eCompute:
+                type = GL_COMPUTE_SHADER;
+                break;
             default:
                 return 0;
         }

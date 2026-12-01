@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <mutex>
 #include <string_view>
 #include <GLES3/gl32.h>
 #include <EGL/egl.h>
@@ -164,6 +165,36 @@ namespace skyline::gpu::gl {
         GlDrawStats::Get().Report();
     }
 
+    namespace {
+        thread_local u64 publishedComputePipeline;
+
+        struct ComputeUse {
+            u64 dispatches{};
+            u32 gridX{}, gridY{}, gridZ{};
+        };
+        std::mutex computeMutex;
+        std::map<u64, ComputeUse> computeUses; //!< By pipeline, what the dispatches of the last report were
+    }
+
+    void PublishComputePipeline(u64 pipelineId) {
+        publishedComputePipeline = pipelineId;
+    }
+
+    u64 GetPublishedComputePipeline() {
+        auto id{publishedComputePipeline};
+        publishedComputePipeline = 0;
+        return id;
+    }
+
+    void NoteComputeDispatch(u64 pipelineId, u32 gridX, u32 gridY, u32 gridZ) {
+        std::scoped_lock lock{computeMutex};
+        auto &use{computeUses[pipelineId]};
+        use.dispatches++;
+        use.gridX = gridX;
+        use.gridY = gridY;
+        use.gridZ = gridZ;
+    }
+
     const GlPipelineLayout &GetPublishedPipelineLayout() {
         return publishedLayout;
     }
@@ -181,6 +212,17 @@ namespace skyline::gpu::gl {
 
         if (!queued)
             return;
+
+        {
+            std::scoped_lock lock{computeMutex};
+            if (!computeUses.empty()) {
+                std::string text;
+                for (const auto &[id, use] : computeUses)
+                    text += fmt::format(" shader {:016X} ({} dispatch(es), grid {}x{}x{})", id & ~0x8000000000000000ULL, use.dispatches, use.gridX, use.gridY, use.gridZ);
+                LOGINF("OpenGL ES compute dispatches since the last report:{}", text);
+                computeUses.clear();
+            }
+        }
 
         LOGINF("OpenGL ES draws so far: {} recorded, {} executed, {} with an OpenGL ES error; skipped: no pipeline {}, program not linked {}, no color target {}, topology {}, transform feedback {}, vertex format {}, unmapped memory {}, too much data {}, uniform blocks past the bindings {}; {} draw(s) flipped vertically; texture bindings {} ({} from render targets, {} through another format, {} unavailable, {} of the memory of a render target that matched none); draws with: culling {}, scissor {}, blending {}, depth test {}, stencil test {}, several targets {}, only depth {}, depth bias {}, primitive restart {}, patches {}, quads converted {}",
                queued.load(), executed.load(), glErrors.load(), noPipeline.load(), noProgram.load(), noColorTarget.load(), unsupportedTopology.load(), transformFeedback.load(), unsupportedAttribute.load(), unmappedMemory.load(), tooLarge.load(), uniformBuffersPast.load(), flippedDraws.load(), textureBindings.load(), renderTargetTextures.load(), relaxedRenderTargetTextures.load(), textureUnavailable.load(), textureMemoryMismatches.load(), culledDraws.load(), scissoredDraws.load(), blendedDraws.load(), depthTestedDraws.load(), stencilTestedDraws.load(), multiTargetDraws.load(), depthOnlyDraws.load(), depthBiasDraws.load(), restartDraws.load(), patchDraws.load(), convertedQuadDraws.load());

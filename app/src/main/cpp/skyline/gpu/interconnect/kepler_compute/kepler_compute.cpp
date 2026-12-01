@@ -3,6 +3,8 @@
 // Copyright © 2022 Skyline Team and Contributors (https://github.com/skyline-emu/)
 
 #include <gpu/interconnect/command_executor.h>
+#include <gpu/gl/gl_shader_test.h>
+#include <gpu/gl/gl_draw.h>
 #include <gpu/interconnect/common/state_updater.h>
 #include <soc/gm20b/channel.h>
 #include "pipeline_state.h"
@@ -28,16 +30,37 @@ namespace skyline::gpu::interconnect::kepler_compute {
     }
 
     void KeplerCompute::Dispatch(const QMD &qmd) {
-        if (ctx.gpu.traits.quirks.brokenComputeShaders)
+        bool glEnabled{gl::GlShaderTest::Get().IsEnabled()};
+        if (ctx.gpu.traits.quirks.brokenComputeShaders && !glEnabled)
             return;
 
         TRACE_EVENT("gpu", "KeplerCompute::Dispatch");
 
         StateUpdateBuilder builder{*ctx.executor.allocator};
 
+        if (glEnabled) {
+            // The OpenGL ES backend does the dispatch (it runs right after this, see TeeKeplerCompute): only the pipeline is prepared here, nothing is recorded for Vulkan. A shader that can't be translated must
+            // not stop the emulator, the dispatch is just not done
+            try {
+                constantBuffers.Update(ctx, qmd);
+                samplers.Update(ctx, qmd.samplerIndex == soc::gm20b::engine::kepler_compute::QMD::SamplerIndex::ViaHeaderIndex);
+                auto *glPipeline{pipelineState.Update(ctx, builder, textures, constantBuffers.boundConstantBuffers, qmd)};
+                gl::PublishComputePipeline(glPipeline->glPipelineId);
+            } catch (const std::exception &e) {
+                static bool logged{};
+                if (!logged) {
+                    logged = true;
+                    LOGINF("OpenGL ES: a compute dispatch couldn't be prepared (it is skipped): {}", e.what());
+                }
+                gl::PublishComputePipeline(0);
+            }
+            return;
+        }
+
         constantBuffers.Update(ctx, qmd);
         samplers.Update(ctx, qmd.samplerIndex == soc::gm20b::engine::kepler_compute::QMD::SamplerIndex::ViaHeaderIndex);
         auto *pipeline{pipelineState.Update(ctx, builder, textures, constantBuffers.boundConstantBuffers, qmd)};
+
 
         vk::PipelineStageFlags srcStageMask{}, dstStageMask{};
         auto *descUpdateInfo{pipeline->SyncDescriptors(ctx, constantBuffers.boundConstantBuffers, samplers, textures, srcStageMask, dstStageMask)};
