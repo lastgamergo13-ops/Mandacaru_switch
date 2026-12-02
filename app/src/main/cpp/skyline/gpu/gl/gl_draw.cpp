@@ -577,6 +577,30 @@ namespace skyline::gpu::gl {
         }
     }
 
+    void GlDrawResources::BeginFrameCapture() {
+        i64 now{NowMs()};
+        if (captures >= 3 || now < nextCaptureMs || !GlDrawStats::Get().executed)
+            return;
+
+        if (!nextCaptureMs) {
+            nextCaptureMs = now + 25000; // Once the game has run for a while
+            return;
+        }
+
+        capturing = true;
+        captures++;
+        captureDraws = 0;
+        nextCaptureMs = now + 20000;
+        LOGINF("OpenGL ES frame capture #{} starts: every draw of this frame is listed (up to 250) with the color of the pixel at the center of its viewport after it", captures);
+    }
+
+    void GlDrawResources::EndFrameCapture() {
+        if (!capturing)
+            return;
+        capturing = false;
+        LOGINF("OpenGL ES frame capture ends: {} draw(s) were run in the frame", captureDraws);
+    }
+
     void GlDrawResources::ExecuteCompute(GlRenderContext &context, const GlComputeCommand &command) {
         auto &stats{GlDrawStats::Get()};
         stats.Report();
@@ -866,6 +890,7 @@ namespace skyline::gpu::gl {
 
         // The textures and samplers: the unit of a sampler is the index it has in the pipeline
         TraceDraw(command, "binding the textures");
+        std::string captureTextures;
         for (const auto &binding : command.textures) {
             if (binding.unit >= DrawMaxTextureBindings)
                 continue;
@@ -898,6 +923,9 @@ namespace skyline::gpu::gl {
                 }
             }
 
+            if (capturing)
+                captureTextures += fmt::format(" [unit {}: {}x{} {}{}]", binding.unit, binding.guest.dimensions.width, binding.guest.dimensions.height, binding.guest.format ? vk::to_string(binding.guest.format->vkFormat) : std::string{"?"},
+                                               texture ? (context.renderTargets.Find(binding.guest) ? " render target" : " from memory") : " NONE");
             glActiveTexture(GL_TEXTURE0 + binding.unit);
             if (!texture) {
                 glBindTexture(GL_TEXTURE_2D, 0);
@@ -945,6 +973,35 @@ namespace skyline::gpu::gl {
             while (glGetError() != GL_NO_ERROR) {}
         } else {
             stats.executed++;
+        }
+
+        if (capturing && captureDraws++ < 250) {
+            // The pixel at the center of the viewport after the draw
+            std::string pixel{"not read"};
+            if (firstTarget && firstTarget->Format().depthStencil == 0 && !firstTarget->Format().isInteger) {
+                u32 type{firstTarget->Format().type};
+                bool isFloat{type == GL_FLOAT || type == GL_HALF_FLOAT || type == GL_UNSIGNED_INT_10F_11F_11F_REV};
+                GLint x{command.viewportX + command.viewportWidth / 2}, y{command.viewportY + command.viewportHeight / 2};
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
+                glReadBuffer(GL_COLOR_ATTACHMENT0 + [&] { for (u32 i{}; i < 8; i++) if (colorTargets[i]) return i; return 0U; }());
+                if (isFloat) {
+                    float rgba[4]{};
+                    glReadPixels(x, y, 1, 1, GL_RGBA, GL_FLOAT, rgba);
+                    pixel = fmt::format("({:.3f}, {:.3f}, {:.3f}, {:.3f})", rgba[0], rgba[1], rgba[2], rgba[3]);
+                } else {
+                    u8 rgba[4]{};
+                    glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+                    pixel = fmt::format("({:.3f}, {:.3f}, {:.3f}, {:.3f})", rgba[0] / 255.0f, rgba[1] / 255.0f, rgba[2] / 255.0f, rgba[3] / 255.0f);
+                }
+                while (glGetError() != GL_NO_ERROR) {}
+            }
+
+            const auto &blend{command.blends[0]};
+            LOGINF("capture draw {}: pipeline {}, mode 0x{:X}, {} {} x {} instance(s), {} target(s) first {}x{}, depth target {}, viewport {}x{} at ({}, {}), blend {} (0x{:X} 0x{:X}), depth test {} (0x{:X}, write {}), cull {} (face 0x{:X}, front 0x{:X}), scissor {} ({}x{} at {}, {}), {} uniform(s), textures:{}, after the draw the center pixel is {}",
+                   captureDraws, command.pipelineId, command.mode, command.indexed ? "indexed" : "arrays", command.count, command.instanceCount, command.colorTargetCount, firstTarget ? firstTarget->Width() : 0, firstTarget ? firstTarget->Height() : 0,
+                   depthTarget ? "yes" : "no", command.viewportWidth, command.viewportHeight, command.viewportX, command.viewportY, blend.enable ? "on" : "off", blend.colorSource, blend.colorDestination,
+                   command.depthStencil.depthTest ? "on" : "off", command.depthStencil.depthFunction, command.depthStencil.depthWrite, command.cullEnable ? "on" : "off", command.cullFace, command.frontFace,
+                   command.scissorEnable ? "on" : "off", command.scissorWidth, command.scissorHeight, command.scissorX, command.scissorY, command.uniforms.size(), captureTextures, pixel);
         }
 
         // The rest of the backend (the gallery, the blits, the clears) draws with the default state

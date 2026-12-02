@@ -600,7 +600,9 @@ namespace skyline::gpu::gl {
             command->cullEnable = true;
             command->cullFace = layout.cullMode == 3 ? GL_FRONT_AND_BACK : (layout.cullMode == 1 ? GL_FRONT : GL_BACK);
         }
-        command->frontFace = layout.frontFaceClockwise ? GL_CW : GL_CCW;
+        // The Vulkan front face is defined with a window that has the y axis pointing down (its polygon area has a minus sign), OpenGL ES with the y axis pointing up: the same triangle that is counter clockwise
+        // for one is clockwise for the other
+        command->frontFace = layout.frontFaceClockwise ? GL_CCW : GL_CW;
         command->primitiveRestart = layout.primitiveRestart;
         command->depthClampEnable = layout.depthClamp;
         command->patchSize = layout.patchSize;

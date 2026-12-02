@@ -494,7 +494,9 @@ namespace skyline::gpu {
         // What the guest asked the OpenGL ES backend to do since the last frame runs here, on the thread that owns the context
         gl::GlRenderContext renderContext{*renderTargets, *textures, *drawResources};
         gl::TraceStage("running the commands of the guest");
+        drawResources->BeginFrameCapture();
         gl::GlCommandQueue::Get().Drain(renderContext);
+        drawResources->EndFrameCapture();
         gl::TraceStage("compiling the shaders");
         gl::GlShaderTest::Get().Process(); // Compiles some of the GLSL that was made for the shaders of the game
         gl::TraceStage("finding the presented texture");

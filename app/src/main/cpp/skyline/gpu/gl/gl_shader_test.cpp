@@ -297,7 +297,7 @@ namespace skyline::gpu::gl {
     }
 
     void GlShaderTest::Process() {
-        constexpr size_t PipelinesPerCall{2};
+        constexpr size_t PipelinesPerCall{5};
 
         for (size_t i{}; i < PipelinesPerCall; i++) {
             Pending pipeline;

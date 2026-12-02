@@ -322,6 +322,9 @@ namespace skyline::gpu::gl {
         std::array<std::shared_ptr<const std::vector<u8>>, DrawMaxUniformBindings> uploaded; //!< What each uniform buffer holds (so the same contents aren't uploaded again)
         u32 loggedErrors{};
         u32 loggedViewports{};
+        bool capturing{}; //!< If the draws of this frame are written to the log (see BeginFrameCapture)
+        u32 captures{}, captureDraws{};
+        i64 nextCaptureMs{};
         u32 loggedTextureFailures{};
         std::map<std::array<u32, 8>, u32> samplers; //!< The sampler objects, by the sampler of the guest
         GlComputeResults computeResults;
@@ -350,6 +353,14 @@ namespace skyline::gpu::gl {
          *        applied), dispatches, and reads the storage buffers that the shader writes back (they are kept as results, see GlComputeResults)
          */
         void ExecuteCompute(GlRenderContext &context, const GlComputeCommand &command);
+
+        /**
+         * @brief Starts writing to the log every draw of the next frame (state, target, textures and the color of the pixel at the center of the viewport after the draw), a few times per run: it tells what draws do to the image
+         * @note Call it right before the commands of a frame run, and EndFrameCapture() after them
+         */
+        void BeginFrameCapture();
+
+        void EndFrameCapture();
 
       private:
         u32 GetSampler(const std::array<u32, 8> &control, bool integerTexture);
