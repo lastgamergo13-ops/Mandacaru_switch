@@ -21,7 +21,7 @@ namespace skyline::soc::gm20b::engine {
         auto vulkan{std::make_unique<gpu::interconnect::kepler_compute::KeplerCompute>(*state.gpu, channelCtx, state.process->trap, state.process->memory, dirtyManager, MakeEngineRegisters(registers))};
         if (!gpu::UsesOpenGl(state))
             return vulkan;
-        return std::make_unique<gpu::gl::TeeKeplerCompute>(std::move(vulkan), std::make_unique<gpu::gl::GlKeplerCompute>());
+        return std::make_unique<gpu::gl::TeeKeplerCompute>(std::move(vulkan), std::make_unique<gpu::gl::GlKeplerCompute>(channelCtx));
     }
 
     KeplerCompute::KeplerCompute(const DeviceState &state, ChannelContext &channelCtx)

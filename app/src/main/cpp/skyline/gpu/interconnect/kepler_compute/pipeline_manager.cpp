@@ -55,6 +55,20 @@ namespace skyline::gpu::interconnect::kepler_compute {
                packedState.shaderHash, program.workgroup_size[0], program.workgroup_size[1], program.workgroup_size[2], program.shared_memory_size, program.local_memory_size, info.constant_buffer_descriptors.size(),
                info.storage_buffers_descriptors.size(), storageWritten, info.texture_descriptors.size(), info.texture_buffer_descriptors.size(), info.image_descriptors.size(), imageFormatsWritten, images, info.image_buffer_descriptors.size());
 
+        // What the dispatch needs: the storage buffers of the shader (their descriptors are in the constant buffers of the dispatch) and the alignment that the shader assumes for their addresses
+        gl::GlComputeInfo computeInfo;
+        computeInfo.alignment = std::max<u32>(static_cast<u32>(ctx.gpu.traits.minimumStorageBufferAlignment), 1);
+        u32 storageBinding{};
+        for (const auto &buffer : info.storage_buffers_descriptors) {
+            if (buffer.count != 1)
+                computeInfo.unsupportedResources = true;
+            computeInfo.storageBuffers.push_back({storageBinding, buffer.cbuf_index, buffer.cbuf_offset, buffer.is_written});
+            storageBinding += buffer.count;
+        }
+        if (!info.texture_descriptors.empty() || !info.texture_buffer_descriptors.empty() || !info.image_descriptors.empty() || !info.image_buffer_descriptors.empty())
+            computeInfo.unsupportedResources = true;
+        gl::GlShaderTest::Get().SetComputeInfo(GlComputePipelineId(packedState), std::move(computeInfo));
+
         gl::GlShaderTest::Get().SubmitPipeline(GlComputePipelineId(packedState), std::move(glStages));
     }
 

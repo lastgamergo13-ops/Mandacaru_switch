@@ -824,7 +824,13 @@ namespace skyline::gpu::gl {
                         std::swap(element[byte], element[2 * componentSize + byte]);
             }
 
-            command->streams[i] = {true, static_cast<u32>(dataOffset), stride, divisor};
+            auto &commandStream{command->streams[i]};
+            commandStream.enabled = true;
+            commandStream.guestAddress = address;
+            commandStream.guestBytes = static_cast<u32>(bytes);
+            commandStream.dataOffset = static_cast<u32>(dataOffset);
+            commandStream.stride = stride;
+            commandStream.divisor = divisor;
         }
 
         // The constant buffers that the shaders of the pipeline read, with the contents they have now
@@ -1038,12 +1044,113 @@ namespace skyline::gpu::gl {
         }
     }
 
+    bool GlKeplerCompute::ReadGuest(u64 address, size_t size, u8 *out) {
+        if (!size)
+            return true;
+
+        auto mappings{channelCtx.asCtx->gmmu.TranslateRange(address, size)};
+        size_t copied{};
+        for (const auto &mapping : mappings) {
+            if (mapping.data() == nullptr)
+                return false;
+
+            size_t chunk{std::min<size_t>(mapping.size(), size - copied)};
+            std::memcpy(out + copied, mapping.data(), chunk);
+            copied += chunk;
+        }
+        return copied == size;
+    }
+
     void GlKeplerCompute::Dispatch(const QMD &qmd) {
         auto &stats{GlStats::Get()};
         stats.dispatches++;
         stats.Tick();
 
-        // The dispatch itself isn't run yet (the compute shaders are compiled and linked, and the report says what they use); only what was dispatched is counted
-        NoteComputeDispatch(GetPublishedComputePipeline(), qmd.ctaRasterWidth, qmd.ctaRasterHeight, qmd.ctaRasterDepth);
+        u64 pipelineId{GetPublishedComputePipeline()};
+        NoteComputeDispatch(pipelineId, qmd.ctaRasterWidth, qmd.ctaRasterHeight, qmd.ctaRasterDepth);
+        if (!pipelineId)
+            return;
+
+        auto &drawStats{GlDrawStats::Get()};
+        auto info{GlShaderTest::Get().GetComputeInfo(pipelineId)};
+        if (!info || info->unsupportedResources) {
+            drawStats.computeSkippedUnsupported++; // Textures, images, texel buffers and arrays of buffers aren't bound by the dispatch yet
+            return;
+        }
+
+        auto command{std::make_shared<GlComputeCommand>()};
+        command->pipelineId = pipelineId;
+        command->gridX = qmd.ctaRasterWidth;
+        command->gridY = qmd.ctaRasterHeight;
+        command->gridZ = qmd.ctaRasterDepth;
+
+        // The constant buffers of the dispatch: the ones the shader reads (see GlPipelineUniformBuffer), copied now
+        auto constantBuffer{[&](u32 index) -> std::pair<u64, u32> {
+            if (index >= 8 || !(qmd.constantBufferValid & (1U << index)))
+                return {0, 0};
+            return {qmd.constantBuffer[index].Address(), static_cast<u32>(qmd.constantBuffer[index].size)};
+        }};
+
+        if (auto uniforms{GlShaderTest::Get().GetUniformBuffers(pipelineId)}) {
+            for (const auto &uniform : *uniforms) {
+                if (uniform.constantBuffer >= 8)
+                    continue;
+
+                auto [address, size] = constantBuffer(uniform.constantBuffer);
+                std::shared_ptr<const std::vector<u8>> data;
+                if (address && size) {
+                    std::vector<u8> contents(std::min<size_t>(size, DrawUniformBlockSize));
+                    if (ReadGuest(address, contents.size(), contents.data())) {
+                        auto &last{capturedConstantBuffers[uniform.constantBuffer]};
+                        if (last && *last == contents) {
+                            data = last;
+                        } else {
+                            last = std::make_shared<const std::vector<u8>>(std::move(contents));
+                            data = last;
+                        }
+                    }
+                }
+                command->uniforms.push_back({uniform.binding, data});
+            }
+        }
+
+        // The storage buffers: their descriptors (address and size) are in a constant buffer; the memory is copied from the address rounded down to the alignment that the shader assumes
+        constexpr size_t MaxStorageBytes{32 * 1024 * 1024};
+        size_t totalBytes{};
+        u64 alignmentMask{static_cast<u64>(info->alignment) - 1};
+        for (const auto &buffer : info->storageBuffers) {
+            auto [cbufAddress, cbufSize] = constantBuffer(buffer.cbufIndex);
+            u8 descriptor[16]{};
+            if (!cbufAddress || buffer.cbufOffset + sizeof(descriptor) > cbufSize || !ReadGuest(cbufAddress + buffer.cbufOffset, sizeof(descriptor), descriptor)) {
+                drawStats.computeSkippedUnsupported++;
+                return;
+            }
+
+            u64 address;
+            u32 size;
+            std::memcpy(&address, descriptor, sizeof(address));
+            std::memcpy(&size, descriptor + 8, sizeof(size));
+
+            u64 base{address & ~alignmentMask};
+            size_t spanBytes{static_cast<size_t>(address - base) + size};
+            totalBytes += spanBytes;
+            if (totalBytes > MaxStorageBytes) {
+                drawStats.computeSkippedTooLarge++;
+                return;
+            }
+
+            GlComputeStorage storage;
+            storage.binding = buffer.binding;
+            storage.address = base;
+            storage.written = buffer.written;
+            storage.data.resize(spanBytes);
+            if (spanBytes && !ReadGuest(base, spanBytes, storage.data.data()))
+                std::fill(storage.data.begin(), storage.data.end(), 0); // Not mapped (or only partly): the shader reads zeros
+            command->storage.push_back(std::move(storage));
+        }
+
+        GlCommandQueue::Get().Push([command = std::move(command)](GlRenderContext &context) {
+            context.draws.ExecuteCompute(context, *command);
+        });
     }
 }

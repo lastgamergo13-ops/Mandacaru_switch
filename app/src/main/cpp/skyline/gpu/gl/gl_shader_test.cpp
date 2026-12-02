@@ -65,6 +65,17 @@ namespace skyline::gpu::gl {
         return it != uniformBufferMaps.end() ? it->second : nullptr;
     }
 
+    void GlShaderTest::SetComputeInfo(u64 pipelineId, GlComputeInfo info) {
+        std::scoped_lock lock{mutex};
+        computeInfos[pipelineId] = std::make_shared<const GlComputeInfo>(std::move(info));
+    }
+
+    std::shared_ptr<const GlComputeInfo> GlShaderTest::GetComputeInfo(u64 pipelineId) {
+        std::scoped_lock lock{mutex};
+        auto it{computeInfos.find(pipelineId)};
+        return it != computeInfos.end() ? it->second : nullptr;
+    }
+
     u32 GlShaderTest::GetProgram(u64 pipelineId) const {
         auto it{programs.find(pipelineId)};
         return it != programs.end() ? it->second : 0;
@@ -218,7 +229,7 @@ namespace skyline::gpu::gl {
         }
 
         // A pipeline without a fragment shader (a pass that only writes depth, for example) is linked with one that does nothing: OpenGL ES doesn't link a program that only has a vertex shader unless it's separable
-        bool hasFragment{std::ranges::any_of(pipeline.stages, [](const auto &stage) { return stage.stage == vk::ShaderStageFlagBits::eFragment; })};
+        bool hasFragment{std::ranges::any_of(pipeline.stages, [](const auto &stage) { return stage.stage == vk::ShaderStageFlagBits::eFragment || stage.stage == vk::ShaderStageFlagBits::eCompute; })}; // A compute shader is linked alone
         if (!hasFragment) {
             if (!emptyFragmentShader) {
                 constexpr const char *EmptyFragment{"#version 320 es\nprecision highp float;\nvoid main() {}\n"};

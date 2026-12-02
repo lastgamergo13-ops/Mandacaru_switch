@@ -171,6 +171,7 @@ namespace skyline::gpu::gl {
         std::atomic<u64> uniformBuffersPast{};
         std::atomic<u64> flippedDraws{};
         std::atomic<u64> textureBindings{}, textureUnavailable{}, renderTargetTextures{};
+        std::atomic<u64> computeExecuted{}, computeSkippedNoProgram{}, computeSkippedUnsupported{}, computeSkippedTooLarge{}, computeErrors{}, computeBytesRead{}, computeBytesWritten{};
         std::atomic<u64> relaxedRenderTargetTextures{}, textureMemoryMismatches{}; //!< Samples of a render target through another format, and samples of the memory of a render target that no render target matched
         std::atomic<u64> culledDraws{}, blendedDraws{}, depthTestedDraws{}, stencilTestedDraws{}, scissoredDraws{}, multiTargetDraws{}, depthOnlyDraws{}, depthBiasDraws{}, restartDraws{}, patchDraws{}, convertedQuadDraws{};
 
@@ -197,6 +198,8 @@ namespace skyline::gpu::gl {
 
     struct GlVertexStream {
         bool enabled{};
+        u64 guestAddress{}; //!< Where the data of the stream is in the memory of the guest and how many bytes of it were copied (what the compute shaders wrote is applied over the copy when the draw runs)
+        u32 guestBytes{};
         u32 dataOffset{}; //!< Where the data of the stream starts in 'GlDrawCommand::vertexData'
         u32 stride{};
         u32 divisor{}; //!< 0 advances per vertex
@@ -264,6 +267,51 @@ namespace skyline::gpu::gl {
     u32 ToGlPrimitiveMode(u32 topology);
 
     /**
+     * @brief A storage buffer of a compute dispatch: the copy of its memory made when the dispatch was recorded
+     */
+    struct GlComputeStorage {
+        u32 binding{};
+        u64 address{}; //!< Where the data is in the memory of the guest (the address of the buffer rounded down to the alignment that the shader assumes)
+        bool written{};
+        std::vector<u8> data;
+    };
+
+    struct GlComputeCommand {
+        u64 pipelineId{};
+        u32 gridX{}, gridY{}, gridZ{};
+        std::vector<GlUniformData> uniforms;
+        std::vector<GlComputeStorage> storage;
+    };
+
+    /**
+     * @brief What the compute shaders wrote to the memory of the guest. The commands of the OpenGL ES backend run when a frame is presented, so a draw or a dispatch that comes after a dispatch has copied the
+     *        memory before the dispatch ran: this is applied over their copies when they run
+     * @note The results of the dispatches stay until they are replaced, if the guest CPU writes that memory afterwards the results are still applied (what the compute shaders write is meant to be read by the GPU)
+     */
+    class GlComputeResults {
+      private:
+        struct Entry {
+            u64 address;
+            std::vector<u8> data;
+        };
+        std::vector<Entry> entries; //!< The oldest first
+        size_t totalBytes{};
+
+      public:
+        void Store(u64 address, const u8 *data, size_t size);
+
+        /**
+         * @return If any result overlaps [address, address + size)
+         */
+        bool Intersects(u64 address, size_t size) const;
+
+        /**
+         * @brief Copies the parts of the results that overlap the range into 'destination' (which holds the range)
+         */
+        void Overlay(u64 address, u8 *destination, size_t size) const;
+    };
+
+    /**
      * @brief The OpenGL ES objects that draws use (a vertex array, the buffers that the data of a draw is streamed through and the uniform buffers)
      * @note Every function **must** be called with the OpenGL ES context current on the calling thread
      */
@@ -276,6 +324,8 @@ namespace skyline::gpu::gl {
         u32 loggedViewports{};
         u32 loggedTextureFailures{};
         std::map<std::array<u32, 8>, u32> samplers; //!< The sampler objects, by the sampler of the guest
+        GlComputeResults computeResults;
+        std::array<u32, 32> storageBuffers{}; //!< The buffers that the storage blocks of the compute shaders are bound to, by binding
         std::map<u64, u32> appliedSwizzle; //!< The channel swizzle that is set in each texture (by GlTexture::Id), packed with 8 bits per channel
         i32 lastViewportWidth{-1};
         bool lastFlip{};
@@ -295,7 +345,14 @@ namespace skyline::gpu::gl {
          */
         void Execute(GlRenderContext &context, const GlDrawCommand &command);
 
+        /**
+         * @brief Runs a compute dispatch: binds the program, the constant buffers and the storage buffers (the memory of the guest at the time of the recording with the results of the earlier dispatches
+         *        applied), dispatches, and reads the storage buffers that the shader writes back (they are kept as results, see GlComputeResults)
+         */
+        void ExecuteCompute(GlRenderContext &context, const GlComputeCommand &command);
+
       private:
         u32 GetSampler(const std::array<u32, 8> &control, bool integerTexture);
+        void BindUniformBuffers(const std::vector<GlUniformData> &uniforms, GlDrawStats &stats);
     };
 }

@@ -213,6 +213,9 @@ namespace skyline::gpu::gl {
         if (!queued)
             return;
 
+        if (computeExecuted || computeSkippedNoProgram || computeSkippedUnsupported || computeSkippedTooLarge || computeErrors)
+            LOGINF("OpenGL ES compute so far: {} dispatch(es) executed, {} with an OpenGL ES error; skipped: program not linked {}, resources that aren't handled yet {}, too much data {}; {} byte(s) of storage buffers uploaded and {} read back",
+                   computeExecuted.load(), computeErrors.load(), computeSkippedNoProgram.load(), computeSkippedUnsupported.load(), computeSkippedTooLarge.load(), computeBytesRead.load(), computeBytesWritten.load());
         {
             std::scoped_lock lock{computeMutex};
             if (!computeUses.empty()) {
@@ -507,6 +510,142 @@ namespace skyline::gpu::gl {
             glDeleteSamplers(1, &sampler);
     }
 
+    void GlDrawResources::BindUniformBuffers(const std::vector<GlUniformData> &uniforms, GlDrawStats &stats) {
+        static const std::vector<u8> zeros(DrawUniformBlockSize);
+        for (const auto &uniform : uniforms) {
+            if (uniform.binding >= DrawMaxUniformBindings) {
+                stats.uniformBuffersPast++;
+                continue;
+            }
+
+            auto &buffer{uniformBuffers[uniform.binding]};
+            bool created{!buffer};
+            if (created) {
+                glGenBuffers(1, &buffer);
+                glBindBuffer(GL_UNIFORM_BUFFER, buffer);
+                glBufferData(GL_UNIFORM_BUFFER, DrawUniformBlockSize, zeros.data(), GL_DYNAMIC_DRAW);
+            } else {
+                glBindBuffer(GL_UNIFORM_BUFFER, buffer);
+            }
+
+            auto &held{uploaded[uniform.binding]};
+            if (held != uniform.data) {
+                if (uniform.data && !uniform.data->empty())
+                    glBufferSubData(GL_UNIFORM_BUFFER, 0, static_cast<GLsizeiptr>(std::min<size_t>(uniform.data->size(), DrawUniformBlockSize)), uniform.data->data());
+                else if (!created)
+                    glBufferSubData(GL_UNIFORM_BUFFER, 0, DrawUniformBlockSize, zeros.data()); // A constant buffer that isn't bound reads zeros
+                held = uniform.data;
+            }
+            glBindBufferBase(GL_UNIFORM_BUFFER, uniform.binding, buffer);
+        }
+
+    }
+
+    void GlComputeResults::Store(u64 address, const u8 *data, size_t size) {
+        constexpr size_t MaxBytes{96 * 1024 * 1024};
+        constexpr size_t MaxEntries{512};
+
+        for (auto &entry : entries) {
+            if (entry.address == address && entry.data.size() == size) {
+                std::memcpy(entry.data.data(), data, size); // The same buffer, written again
+                return;
+            }
+        }
+
+        // The oldest ones go when there is too much
+        while (!entries.empty() && (entries.size() >= MaxEntries || totalBytes + size > MaxBytes)) {
+            totalBytes -= entries.front().data.size();
+            entries.erase(entries.begin());
+        }
+        entries.push_back({address, std::vector<u8>(data, data + size)});
+        totalBytes += size;
+    }
+
+    bool GlComputeResults::Intersects(u64 address, size_t size) const {
+        for (const auto &entry : entries)
+            if (entry.address < address + size && address < entry.address + entry.data.size())
+                return true;
+        return false;
+    }
+
+    void GlComputeResults::Overlay(u64 address, u8 *destination, size_t size) const {
+        for (const auto &entry : entries) {
+            u64 start{std::max<u64>(entry.address, address)};
+            u64 end{std::min<u64>(entry.address + entry.data.size(), address + size)};
+            if (start < end)
+                std::memcpy(destination + (start - address), entry.data.data() + (start - entry.address), end - start);
+        }
+    }
+
+    void GlDrawResources::ExecuteCompute(GlRenderContext &context, const GlComputeCommand &command) {
+        auto &stats{GlDrawStats::Get()};
+        stats.Report();
+        TraceCommand("compute");
+
+        GLuint program{GlShaderTest::Get().GetProgram(command.pipelineId)};
+        if (!program) {
+            stats.computeSkippedNoProgram++;
+            return;
+        }
+
+        while (glGetError() != GL_NO_ERROR) {}
+
+        glUseProgram(program);
+        BindUniformBuffers(command.uniforms, stats);
+
+        // The storage buffers: the memory as it was when the dispatch was recorded, with what the earlier dispatches wrote applied over it
+        std::vector<u8> patched;
+        for (const auto &storage : command.storage) {
+            if (storage.binding >= storageBuffers.size())
+                continue;
+
+            auto &buffer{storageBuffers[storage.binding]};
+            if (!buffer)
+                glGenBuffers(1, &buffer);
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffer);
+
+            const u8 *data{storage.data.data()};
+            if (computeResults.Intersects(storage.address, storage.data.size())) {
+                patched = storage.data;
+                computeResults.Overlay(storage.address, patched.data(), patched.size());
+                data = patched.data();
+            }
+            glBufferData(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(std::max<size_t>(storage.data.size(), 16)), data, GL_DYNAMIC_COPY);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, storage.binding, buffer);
+            stats.computeBytesRead += storage.data.size();
+        }
+
+        TraceCommand("compute (dispatching)");
+        glDispatchCompute(command.gridX, command.gridY, command.gridZ);
+        glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
+
+        // What the shader wrote goes to the results, where the draws and the dispatches that come after find it
+        for (const auto &storage : command.storage) {
+            if (!storage.written || storage.binding >= storageBuffers.size() || storage.data.empty())
+                continue;
+
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, storageBuffers[storage.binding]);
+            if (const void *mapped{glMapBufferRange(GL_SHADER_STORAGE_BUFFER, 0, static_cast<GLsizeiptr>(storage.data.size()), GL_MAP_READ_BIT)}) {
+                computeResults.Store(storage.address, static_cast<const u8 *>(mapped), storage.data.size());
+                glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+                stats.computeBytesWritten += storage.data.size();
+            }
+        }
+
+        if (auto error{glGetError()}; error != GL_NO_ERROR) {
+            stats.computeErrors++;
+            static u32 logged{};
+            if (logged++ < 8)
+                LOGINF("OpenGL ES compute dispatch failed with error 0x{:X}: shader {:016X}, grid {}x{}x{}, {} storage buffer(s)", error, command.pipelineId & ~0x8000000000000000ULL, command.gridX, command.gridY, command.gridZ, command.storage.size());
+            while (glGetError() != GL_NO_ERROR) {}
+        } else {
+            stats.computeExecuted++;
+        }
+
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        TraceCommand("compute (done)");
+    }
+
     void GlDrawResources::Execute(GlRenderContext &context, const GlDrawCommand &command) {
         auto &stats{GlDrawStats::Get()};
         stats.Report();
@@ -686,7 +825,18 @@ namespace skyline::gpu::gl {
         // The vertices
         TraceDraw(command, "uploading the vertices");
         glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
-        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(std::max<size_t>(command.vertexData.size(), 16)), command.vertexData.empty() ? nullptr : command.vertexData.data(), GL_STREAM_DRAW);
+        // What the compute shaders wrote to the memory of a stream (the skinned vertices, for example) goes over the copy that was made when the draw was recorded
+        const u8 *vertexBytes{command.vertexData.data()};
+        std::vector<u8> patchedVertices;
+        for (const auto &stream : command.streams) {
+            if (!stream.enabled || !stream.guestBytes || !computeResults.Intersects(stream.guestAddress, stream.guestBytes))
+                continue;
+            if (patchedVertices.empty())
+                patchedVertices = command.vertexData;
+            computeResults.Overlay(stream.guestAddress, patchedVertices.data() + stream.dataOffset, stream.guestBytes);
+            vertexBytes = patchedVertices.data();
+        }
+        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(std::max<size_t>(command.vertexData.size(), 16)), command.vertexData.empty() ? nullptr : vertexBytes, GL_STREAM_DRAW);
         for (u32 i{}; i < DrawVertexStreamCount; i++) {
             const auto &stream{command.streams[i]};
             if (!stream.enabled)
@@ -712,33 +862,7 @@ namespace skyline::gpu::gl {
 
         // The constant buffers: every uniform block is bound to a buffer that is as big as the block (see DrawUniformBlockSize)
         TraceDraw(command, "uploading the constant buffers");
-        static const std::vector<u8> zeros(DrawUniformBlockSize);
-        for (const auto &uniform : command.uniforms) {
-            if (uniform.binding >= DrawMaxUniformBindings) {
-                stats.uniformBuffersPast++;
-                continue;
-            }
-
-            auto &buffer{uniformBuffers[uniform.binding]};
-            bool created{!buffer};
-            if (created) {
-                glGenBuffers(1, &buffer);
-                glBindBuffer(GL_UNIFORM_BUFFER, buffer);
-                glBufferData(GL_UNIFORM_BUFFER, DrawUniformBlockSize, zeros.data(), GL_DYNAMIC_DRAW);
-            } else {
-                glBindBuffer(GL_UNIFORM_BUFFER, buffer);
-            }
-
-            auto &held{uploaded[uniform.binding]};
-            if (held != uniform.data) {
-                if (uniform.data && !uniform.data->empty())
-                    glBufferSubData(GL_UNIFORM_BUFFER, 0, static_cast<GLsizeiptr>(std::min<size_t>(uniform.data->size(), DrawUniformBlockSize)), uniform.data->data());
-                else if (!created)
-                    glBufferSubData(GL_UNIFORM_BUFFER, 0, DrawUniformBlockSize, zeros.data()); // A constant buffer that isn't bound reads zeros
-                held = uniform.data;
-            }
-            glBindBufferBase(GL_UNIFORM_BUFFER, uniform.binding, buffer);
-        }
+        BindUniformBuffers(command.uniforms, stats);
 
         // The textures and samplers: the unit of a sampler is the index it has in the pipeline
         TraceDraw(command, "binding the textures");

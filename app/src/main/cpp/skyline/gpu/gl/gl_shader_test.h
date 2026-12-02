@@ -16,6 +16,25 @@
 
 namespace skyline::gpu::gl {
     /**
+     * @brief A storage buffer of a compute shader: where the guest keeps its address and size, and where it is bound
+     */
+    struct GlComputeStorageBuffer {
+        u32 binding; //!< The binding of the storage block in the program
+        u32 cbufIndex; //!< The constant buffer of the dispatch that holds the descriptor of the buffer (the address of 64 bits and the size of 32 bits)
+        u32 cbufOffset;
+        bool written;
+    };
+
+    /**
+     * @brief What the OpenGL ES backend needs to dispatch a compute shader
+     */
+    struct GlComputeInfo {
+        std::vector<GlComputeStorageBuffer> storageBuffers;
+        u32 alignment{16}; //!< The alignment the shader assumes for the address that a storage buffer is bound at (it adds what the address has over it to its offsets)
+        bool unsupportedResources{}; //!< If the shader uses textures, images, texel buffers or arrays of buffers, which the dispatch doesn't bind yet
+    };
+
+    /**
      * @brief Writes the SPIR-V of a shader that SPIRV-Cross couldn't convert to the log (base64, a few shaders per run) so what it doesn't handle can be found
      * @param spirv The words of the module, empty if the module itself couldn't be made
      */
@@ -67,6 +86,7 @@ namespace skyline::gpu::gl {
         u32 loggedFailures{};
         std::map<std::string, u64> errorCounts; //!< The first line of the error of the driver (without the position) -> how many shaders or programs had it
         std::unordered_map<u64, u32> programs; //!< The linked programs by the id of the pipeline
+        std::unordered_map<u64, std::shared_ptr<const GlComputeInfo>> computeInfos; //!< 'mutex' has to be locked
         std::unordered_map<u64, std::shared_ptr<const std::vector<GlPipelineUniformBuffer>>> uniformBufferMaps; //!< The uniform blocks of every pipeline that was submitted, 'mutex' has to be locked
         i64 lastSummaryMs{};
         u32 emptyFragmentShader{}; //!< A fragment shader that does nothing, for the pipelines that have none (OpenGL ES can't link a program without one that isn't separable)
@@ -108,6 +128,17 @@ namespace skyline::gpu::gl {
          * @note Can be called from any thread (the map is known as soon as the pipeline is submitted, before it's linked)
          */
         std::shared_ptr<const std::vector<GlPipelineUniformBuffer>> GetUniformBuffers(u64 pipelineId);
+
+        /**
+         * @brief Sets what a compute pipeline needs to be dispatched (see GlComputeInfo)
+         */
+        void SetComputeInfo(u64 pipelineId, GlComputeInfo info);
+
+        /**
+         * @return What a compute pipeline needs to be dispatched, nullptr if it wasn't set
+         * @note Can be called from any thread
+         */
+        std::shared_ptr<const GlComputeInfo> GetComputeInfo(u64 pipelineId);
 
         /**
          * @return The linked program of a pipeline, 0 if there isn't one (it wasn't processed yet or it failed)

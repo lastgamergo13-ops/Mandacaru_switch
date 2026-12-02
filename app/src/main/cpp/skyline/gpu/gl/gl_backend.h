@@ -174,7 +174,15 @@ namespace skyline::gpu::gl {
     };
 
     class GlKeplerCompute final : public IKeplerComputeBackend {
+      private:
+        soc::gm20b::ChannelContext &channelCtx;
+        std::array<std::shared_ptr<const std::vector<u8>>, 8> capturedConstantBuffers{}; //!< The contents that the last dispatch captured for each constant buffer (the same pointer for the same contents)
+
+        bool ReadGuest(u64 address, size_t size, u8 *out);
+
       public:
+        GlKeplerCompute(soc::gm20b::ChannelContext &channelCtx) : channelCtx{channelCtx} {}
+
         void Dispatch(const QMD &qmd) override;
     };
 
