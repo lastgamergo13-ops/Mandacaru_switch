@@ -53,6 +53,7 @@ namespace skyline::gpu::gl {
         bool primitiveRestart{};
         bool depthBias{}; //!< If the polygons get a depth offset
         bool depthClamp{};
+        u8 polygonMode{}; //!< 0 fills the polygons, 1 draws their edges as lines and 2 their vertices as points (the values of vk::PolygonMode)
         u32 patchSize{}; //!< The control points of a patch
         std::array<Attribute, DrawVertexAttributeCount> attributes;
         std::array<Stream, DrawVertexStreamCount> streams;
@@ -173,7 +174,7 @@ namespace skyline::gpu::gl {
         std::atomic<u64> textureBindings{}, textureUnavailable{}, renderTargetTextures{};
         std::atomic<u64> computeExecuted{}, computeSkippedNoProgram{}, computeSkippedUnsupported{}, computeSkippedTooLarge{}, computeErrors{}, computeBytesRead{}, computeBytesWritten{};
         std::atomic<u64> relaxedRenderTargetTextures{}, textureMemoryMismatches{}; //!< Samples of a render target through another format, and samples of the memory of a render target that no render target matched
-        std::atomic<u64> culledDraws{}, blendedDraws{}, depthTestedDraws{}, stencilTestedDraws{}, scissoredDraws{}, multiTargetDraws{}, depthOnlyDraws{}, depthBiasDraws{}, restartDraws{}, patchDraws{}, convertedQuadDraws{};
+        std::atomic<u64> culledDraws{}, blendedDraws{}, depthTestedDraws{}, stencilTestedDraws{}, scissoredDraws{}, multiTargetDraws{}, depthOnlyDraws{}, depthBiasDraws{}, restartDraws{}, patchDraws{}, convertedQuadDraws{}, polygonModeDraws{};
 
         static GlDrawStats &Get();
 

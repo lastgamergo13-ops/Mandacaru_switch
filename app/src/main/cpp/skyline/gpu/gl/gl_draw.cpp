@@ -100,6 +100,7 @@ namespace skyline::gpu::gl {
         layout.primitiveRestart = packed->primitiveRestartEnabled;
         layout.depthBias = packed->depthBiasEnable;
         layout.depthClamp = packed->depthClampEnable;
+        layout.polygonMode = static_cast<u8>(packed->polygonMode); // vk::PolygonMode: 0 fill, 1 line, 2 point
         layout.patchSize = packed->patchSize;
         for (size_t i{}; i < DrawVertexAttributeCount; i++) {
             const auto &attribute{packed->vertexAttributes[i]};
@@ -227,8 +228,8 @@ namespace skyline::gpu::gl {
             }
         }
 
-        LOGINF("OpenGL ES draws so far: {} recorded, {} executed, {} with an OpenGL ES error; skipped: no pipeline {}, program not linked {}, no color target {}, topology {}, transform feedback {}, vertex format {}, unmapped memory {}, too much data {}, uniform blocks past the bindings {}; {} draw(s) flipped vertically; texture bindings {} ({} from render targets, {} through another format, {} unavailable, {} of the memory of a render target that matched none); draws with: culling {}, scissor {}, blending {}, depth test {}, stencil test {}, several targets {}, only depth {}, depth bias {}, primitive restart {}, patches {}, quads converted {}",
-               queued.load(), executed.load(), glErrors.load(), noPipeline.load(), noProgram.load(), noColorTarget.load(), unsupportedTopology.load(), transformFeedback.load(), unsupportedAttribute.load(), unmappedMemory.load(), tooLarge.load(), uniformBuffersPast.load(), flippedDraws.load(), textureBindings.load(), renderTargetTextures.load(), relaxedRenderTargetTextures.load(), textureUnavailable.load(), textureMemoryMismatches.load(), culledDraws.load(), scissoredDraws.load(), blendedDraws.load(), depthTestedDraws.load(), stencilTestedDraws.load(), multiTargetDraws.load(), depthOnlyDraws.load(), depthBiasDraws.load(), restartDraws.load(), patchDraws.load(), convertedQuadDraws.load());
+        LOGINF("OpenGL ES draws so far: {} recorded, {} executed, {} with an OpenGL ES error; skipped: no pipeline {}, program not linked {}, no color target {}, topology {}, transform feedback {}, vertex format {}, unmapped memory {}, too much data {}, uniform blocks past the bindings {}; {} draw(s) flipped vertically; texture bindings {} ({} from render targets, {} through another format, {} unavailable, {} of the memory of a render target that matched none); draws with: culling {}, scissor {}, blending {}, depth test {}, stencil test {}, several targets {}, only depth {}, depth bias {}, primitive restart {}, patches {}, quads converted {}, polygon mode lines or points {}",
+               queued.load(), executed.load(), glErrors.load(), noPipeline.load(), noProgram.load(), noColorTarget.load(), unsupportedTopology.load(), transformFeedback.load(), unsupportedAttribute.load(), unmappedMemory.load(), tooLarge.load(), uniformBuffersPast.load(), flippedDraws.load(), textureBindings.load(), renderTargetTextures.load(), relaxedRenderTargetTextures.load(), textureUnavailable.load(), textureMemoryMismatches.load(), culledDraws.load(), scissoredDraws.load(), blendedDraws.load(), depthTestedDraws.load(), stencilTestedDraws.load(), multiTargetDraws.load(), depthOnlyDraws.load(), depthBiasDraws.load(), restartDraws.load(), patchDraws.load(), convertedQuadDraws.load(), polygonModeDraws.load());
     }
 
     bool MakeVertexAttribute(const GlPipelineLayout::Attribute &source, GlVertexAttribute &attribute) {

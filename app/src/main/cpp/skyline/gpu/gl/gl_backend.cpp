@@ -435,16 +435,9 @@ namespace skyline::gpu::gl {
             return;
         }
 
-        // Quads, quad strips and polygons have no OpenGL ES primitive: they are drawn as triangles with indices that are made here
-        std::vector<u32> convertedIndices;
-        if (topology == DrawTopology::Quads || topology == DrawTopology::QuadStrip || topology == DrawTopology::Polygon) {
-            if (count > (1U << 20)) {
-                drawStats.tooLarge++;
-                return;
-            }
-
-            // The indices of the vertices of the draw (the final element of every vertex)
-            std::vector<u32> source;
+        // The indices of the vertices of the draw (the final element of every vertex), for the conversions of the primitives below
+        auto gatherIndices{[&](std::vector<u32> &source) -> bool {
+            source.clear();
             if (!hostIndices.empty()) {
                 source.assign(hostIndices.data(), hostIndices.data() + hostIndices.size());
             } else if (indexed) {
@@ -464,7 +457,7 @@ namespace skyline::gpu::gl {
                 std::vector<u8> raw(static_cast<size_t>(count) * size);
                 if (!ReadGuest(u64{registers.indexBuffer.address} + static_cast<u64>(first) * size, raw.size(), raw.data())) {
                     drawStats.unmappedMemory++;
-                    return;
+                    return false;
                 }
                 source.resize(count);
                 for (u32 i{}; i < count; i++) {
@@ -480,6 +473,30 @@ namespace skyline::gpu::gl {
             if (!hostIndices.empty() || indexed)
                 for (auto &value : source)
                     value = static_cast<u32>(static_cast<i64>(value) + static_cast<i32>(vertexOffset));
+            return true;
+        }};
+
+        // After a conversion the draw is an indexed draw of the vertices that the indices name
+        std::vector<u32> convertedIndices;
+        auto useConvertedIndices{[&](DrawTopology newTopology) {
+            topology = newTopology;
+            indexed = true;
+            count = static_cast<u32>(convertedIndices.size());
+            first = 0;
+            vertexOffset = 0;
+            hostIndices = span<u32>(convertedIndices.data(), convertedIndices.size());
+        }};
+
+        // Quads, quad strips and polygons have no OpenGL ES primitive: they are drawn as triangles with indices that are made here
+        if (topology == DrawTopology::Quads || topology == DrawTopology::QuadStrip || topology == DrawTopology::Polygon) {
+            if (count > (1U << 20)) {
+                drawStats.tooLarge++;
+                return;
+            }
+
+            std::vector<u32> source;
+            if (!gatherIndices(source))
+                return;
 
             if (topology == DrawTopology::Quads) {
                 for (size_t i{}; i + 3 < source.size(); i += 4)
@@ -499,13 +516,60 @@ namespace skyline::gpu::gl {
 
             if (convertedIndices.empty())
                 return;
-            topology = DrawTopology::Triangles;
-            indexed = true;
-            count = static_cast<u32>(convertedIndices.size());
-            first = 0;
-            vertexOffset = 0;
-            hostIndices = span<u32>(convertedIndices.data(), convertedIndices.size());
+            useConvertedIndices(DrawTopology::Triangles);
             drawStats.convertedQuadDraws++;
+        }
+
+        // The polygon mode: OpenGL ES can only fill the polygons, so the triangles are drawn as lines (their edges) or as points (their vertices) with indices that are made here
+        if (layout.polygonMode != 0 && (topology == DrawTopology::Triangles || topology == DrawTopology::TriangleStrip || topology == DrawTopology::TriangleFan)) {
+            if (count > (1U << 20)) {
+                drawStats.tooLarge++;
+                return;
+            }
+
+            std::vector<u32> source;
+            if (!gatherIndices(source))
+                return;
+
+            // The triangles of the draw
+            std::vector<u32> triangles;
+            if (topology == DrawTopology::Triangles) {
+                triangles = std::move(source);
+                triangles.resize(triangles.size() / 3 * 3);
+            } else if (topology == DrawTopology::TriangleStrip) {
+                for (size_t i{}; i + 2 < source.size(); i++) {
+                    triangles.push_back(source[i]);
+                    triangles.push_back(source[i + 1]);
+                    triangles.push_back(source[i + 2]);
+                }
+            } else {
+                for (size_t i{1}; i + 1 < source.size(); i++) {
+                    triangles.push_back(source[0]);
+                    triangles.push_back(source[i]);
+                    triangles.push_back(source[i + 1]);
+                }
+            }
+
+            convertedIndices.clear();
+            if (layout.polygonMode == 1) {
+                for (size_t i{}; i + 2 < triangles.size(); i += 3) {
+                    convertedIndices.push_back(triangles[i]);
+                    convertedIndices.push_back(triangles[i + 1]);
+                    convertedIndices.push_back(triangles[i + 1]);
+                    convertedIndices.push_back(triangles[i + 2]);
+                    convertedIndices.push_back(triangles[i + 2]);
+                    convertedIndices.push_back(triangles[i]);
+                }
+            } else {
+                convertedIndices = std::move(triangles);
+                std::ranges::sort(convertedIndices);
+                convertedIndices.erase(std::unique(convertedIndices.begin(), convertedIndices.end()), convertedIndices.end()); // A vertex is a point once
+            }
+
+            if (convertedIndices.empty())
+                return;
+            useConvertedIndices(layout.polygonMode == 1 ? DrawTopology::Lines : DrawTopology::Points);
+            drawStats.polygonModeDraws++;
         }
 
         u32 mode{ToGlPrimitiveMode(static_cast<u32>(topology))};
