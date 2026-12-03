@@ -16,12 +16,13 @@ namespace skyline::gpu::gl {
      */
     class GlRenderTargetCache {
       private:
-        static constexpr size_t MaxEntries{64}; //!< The oldest render targets are destroyed past this (resolution changes leave unused ones behind)
+        static constexpr size_t MaxEntries{128}; //!< The render targets that were used the longest ago are destroyed past this (resolution changes leave unused ones behind)
 
         struct Entry {
             GuestTexture guest;
             std::unique_ptr<GlTexture> texture;
             u32 framebuffer{}; //!< A framebuffer with the texture as the first color attachment, 0 until it's needed
+            u64 lastUse{}; //!< The value of 'useCounter' the last time the render target was found or made, the one with the lowest value is the first to be destroyed
             u64 draws{}, clears{}, sampled{}, sampledRelaxed{}; //!< What happened to the render target since the last report of LogActivity()
             u64 totalDraws{}, totalClears{};
             bool presented{}; //!< If it was the image that was shown on the screen since the last report
@@ -50,6 +51,7 @@ namespace skyline::gpu::gl {
         static bool Compatible(const GuestTexture &render, const GuestTexture &sampled);
 
         i64 lastReportMs{};
+        u64 useCounter{};
 
         void Destroy(Entry &entry);
 

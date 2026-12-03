@@ -24,9 +24,12 @@ namespace skyline::gpu::gl {
     }
 
     GlTexture *GlRenderTargetCache::FindCompatible(const GuestTexture &sampled) {
-        for (auto it{entries.rbegin()}; it != entries.rend(); ++it) // The newest first
-            if (Compatible((*it)->guest, sampled))
+        for (auto it{entries.rbegin()}; it != entries.rend(); ++it) { // The newest first
+            if (Compatible((*it)->guest, sampled)) {
+                (*it)->lastUse = ++useCounter;
                 return (*it)->texture.get();
+            }
+        }
         return nullptr;
     }
 
@@ -157,9 +160,12 @@ namespace skyline::gpu::gl {
     }
 
     GlTexture *GlRenderTargetCache::FindOrCreate(const GuestTexture &guest) {
-        for (auto &entry : entries)
-            if (Matches(entry->guest, guest))
+        for (auto &entry : entries) {
+            if (Matches(entry->guest, guest)) {
+                entry->lastUse = ++useCounter;
                 return entry->texture.get();
+            }
+        }
 
         if (!GetGlFormat(guest.format->vkFormat)) {
             if (std::ranges::find(reportedFormats, guest.format->vkFormat) == reportedFormats.end()) {
@@ -170,11 +176,14 @@ namespace skyline::gpu::gl {
         }
 
         if (entries.size() >= MaxEntries) {
-            Destroy(*entries.front());
-            entries.erase(entries.begin());
+            // The one that was used the longest ago (the ones that a frame uses again and again stay)
+            auto oldest{std::ranges::min_element(entries, [](const auto &a, const auto &b) { return a->lastUse < b->lastUse; })};
+            Destroy(**oldest);
+            entries.erase(oldest);
         }
 
         auto entry{std::make_unique<Entry>(guest)};
+        entry->lastUse = ++useCounter;
         entry->texture = std::make_unique<GlTexture>(guest);
         LOGINF("OpenGL ES backend: render target {}x{} {} created", guest.dimensions.width, guest.dimensions.height, vk::to_string(guest.format->vkFormat));
         entries.push_back(std::move(entry));
@@ -182,9 +191,12 @@ namespace skyline::gpu::gl {
     }
 
     GlTexture *GlRenderTargetCache::Find(const GuestTexture &guest) {
-        for (auto &entry : entries)
-            if (Matches(entry->guest, guest))
+        for (auto &entry : entries) {
+            if (Matches(entry->guest, guest)) {
+                entry->lastUse = ++useCounter;
                 return entry->texture.get();
+            }
+        }
         return nullptr;
     }
 
