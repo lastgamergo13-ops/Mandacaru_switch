@@ -185,7 +185,9 @@ namespace skyline::gpu::gl {
         auto entry{std::make_unique<Entry>(guest)};
         entry->lastUse = ++useCounter;
         entry->texture = std::make_unique<GlTexture>(guest);
-        LOGINF("OpenGL ES backend: render target {}x{} {} created", guest.dimensions.width, guest.dimensions.height, vk::to_string(guest.format->vkFormat));
+        static u32 created{};
+        if (created++ < 80 || created % 500 == 0) // Games that use a lot of small render targets make thousands of them
+            LOGINF("OpenGL ES backend: render target {}x{} {} created ({} so far)", guest.dimensions.width, guest.dimensions.height, vk::to_string(guest.format->vkFormat), created);
         entries.push_back(std::move(entry));
         return entries.back()->texture.get();
     }

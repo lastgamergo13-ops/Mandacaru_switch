@@ -81,10 +81,13 @@ namespace skyline::gpu {
         }
 
         auto &traits{gpu.traits};
+        // The OpenGL ES backend makes its GLSL ES from the same program that the Vulkan SPIR-V is made from: the operations that OpenGL ES can't do without extensions (16 and 64 bit floats, 64 bit integers)
+        // must not be in the program, the shader compiler emulates them with 32 bit ones when the host doesn't support them
+        bool openGl{*state.settings->graphicsApi == GraphicsApi::OpenGL};
         hostTranslateInfo = Shader::HostTranslateInfo{
-            .support_float16 = traits.supportsFloat16,
-            .support_float64 = traits.supportsFloat64,
-            .support_int64 = traits.supportsInt64,
+            .support_float16 = traits.supportsFloat16 && !openGl,
+            .support_float64 = traits.supportsFloat64 && !openGl,
+            .support_int64 = traits.supportsInt64 && !openGl,
             .needs_demote_reorder = false,
             .support_snorm_render_buffer = true,
             .support_viewport_index_layer = gpu.traits.supportsShaderViewportIndexLayer,
@@ -145,6 +148,7 @@ namespace skyline::gpu {
         glSpirvProfile.support_int8 = false;
         glSpirvProfile.support_int16 = false;
         glSpirvProfile.support_int64 = false;
+        glSpirvProfile.support_vertex_instance_id = true; // gl_InstanceID of OpenGL ES doesn't include the base instance, which OpenGL ES has no built-in for
         glSpirvProfile.support_float_controls = false;
         glSpirvProfile.support_vote = false;
         glSpirvProfile.support_viewport_index_layer_non_geometry = false;

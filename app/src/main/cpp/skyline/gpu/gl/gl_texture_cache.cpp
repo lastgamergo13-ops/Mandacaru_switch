@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include <kernel/types/KProcess.h>
+#include <algorithm>
 #include "gl_texture_cache.h"
 
 namespace skyline::gpu::gl {
@@ -44,6 +45,7 @@ namespace skyline::gpu::gl {
     std::shared_ptr<GlTexture> GlTextureCache::FindOrCreate(const GuestTexture &guest) {
         for (auto &entry : entries) {
             if (Matches(entry->guest, guest)) {
+                entry->lastUse = ++useCounter;
                 Synchronize(*entry);
                 return entry->texture;
             }
@@ -60,8 +62,21 @@ namespace skyline::gpu::gl {
             return true;
         });
 
+        entry->lastUse = ++useCounter;
+        entry->hostBytes = entry->texture->GuestSize() * 2; // Compressed textures are decoded, the others have mip levels that the guest size may not count
+        totalHostBytes += entry->hostBytes;
         entries.push_back(entry);
         Synchronize(*entry);
+
+        // Over the budget, the textures that were used the longest ago go (a texture that a draw still holds stays alive through its pointer, it only leaves the cache and is made again if it's asked for)
+        while (totalHostBytes > HostBudget && entries.size() > 1) {
+            auto oldest{std::ranges::min_element(entries, [](const auto &a, const auto &b) { return a->lastUse < b->lastUse; })};
+            if (*oldest == entry)
+                break;
+            totalHostBytes -= (*oldest)->hostBytes;
+            Destroy(**oldest);
+            entries.erase(oldest);
+        }
         return entry->texture;
     }
 
@@ -69,5 +84,6 @@ namespace skyline::gpu::gl {
         for (auto &entry : entries)
             Destroy(*entry);
         entries.clear();
+        totalHostBytes = 0;
     }
 }

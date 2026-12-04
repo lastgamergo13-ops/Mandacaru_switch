@@ -25,12 +25,17 @@ namespace skyline::gpu::gl {
             GuestMirror mirror;
             std::optional<TrapHandle> trap;
             std::atomic<bool> dirty{true}; //!< If the guest CPU wrote to the memory of the texture since it was uploaded
+            u64 lastUse{}; //!< The value of 'useCounter' the last time the texture was asked for, the one with the lowest value is destroyed first when the cache is over its budget
+            size_t hostBytes{}; //!< An estimate of the memory that the OpenGL ES texture takes
 
             Entry(const GuestTexture &guest) : guest{guest} {}
         };
 
         const DeviceState &state;
         std::vector<std::shared_ptr<Entry>> entries;
+        u64 useCounter{};
+        size_t totalHostBytes{};
+        static constexpr size_t HostBudget{640ULL * 1024 * 1024}; //!< The textures that were used the longest ago are destroyed past this (the games ask for thousands of textures and the process is killed when it takes too much memory)
 
         static bool Matches(const GuestTexture &a, const GuestTexture &b);
 

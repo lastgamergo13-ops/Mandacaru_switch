@@ -45,6 +45,8 @@ namespace skyline::gpu::gl {
 
         // OpenGL ES 3.2 has 16 bit normalized textures only with GL_EXT_texture_norm16, which the test device doesn't have: they are 16 bit floats (the values from 0 to 1 keep about 11 bits)
         const GlFormat R16Unorm{Plain(GL_R16F, GL_RED, GL_FLOAT, 4, false, false, Swizzle::Gray, Conversion::Unorm16ToFloat)};
+        const GlFormat R16Snorm{Plain(GL_R16F, GL_RED, GL_FLOAT, 4, false, false, Swizzle::Gray, Conversion::Snorm16ToFloat)};
+        const GlFormat Rg16Snorm{Plain(GL_RG16F, GL_RG, GL_FLOAT, 8, false, false, Swizzle::RedGreen, Conversion::Snorm16ToFloat)};
         const GlFormat Rg16Unorm{Plain(GL_RG16F, GL_RG, GL_FLOAT, 8, false, false, Swizzle::RedGreen, Conversion::Unorm16ToFloat)};
 
         const GlFormat R16Sfloat{Plain(GL_R16F, GL_RED, GL_HALF_FLOAT, 2, false, false, Swizzle::Gray)};
@@ -110,6 +112,8 @@ namespace skyline::gpu::gl {
             case F::eD32SfloatS8Uint: return &D32SfloatS8Uint;
             case F::eR16Unorm: return &R16Unorm;
             case F::eR16G16Unorm: return &Rg16Unorm;
+            case F::eR16Snorm: return &R16Snorm;
+            case F::eR16G16Snorm: return &Rg16Snorm;
             case F::eR16Sfloat: return &R16Sfloat;
             case F::eR16G16Sfloat: return &Rg16Sfloat;
             case F::eR16G16B16A16Sfloat: return &Rgba16Sfloat;

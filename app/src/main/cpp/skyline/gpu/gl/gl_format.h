@@ -22,6 +22,7 @@ namespace skyline::gpu::gl {
         Bc6, //!< BC6H to RGBA16F
         Bc6Signed, //!< Signed BC6H to RGBA16F
         Bc7, //!< BC7 to RGBA8
+        Snorm16ToFloat, //!< 16 bit signed normalized values to 32 bit floats (the same texture as for Unorm16ToFloat)
         Unorm16ToFloat, //!< 16 bit normalized values to 32 bit floats (the driver stores them as 16 bit floats, OpenGL ES 3.2 has no 16 bit normalized textures without an extension)
     };
 

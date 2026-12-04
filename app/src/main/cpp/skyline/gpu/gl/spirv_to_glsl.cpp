@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include <algorithm>
+#include <regex>
 #include <set>
 #include <string>
 #include <vector>
@@ -82,7 +83,16 @@ namespace skyline::gpu::gl {
             Rebind(compiler, resources.sampled_images, bindings.texture, prefix, false);
             Rebind(compiler, resources.storage_images, bindings.image, prefix, false);
 
-            return compiler.compile();
+            // The interpolation qualifiers of the floating point varyings have to be the same in the stages that are linked, and the guest gives them to the fragment shader only: they are left out of the floating
+            // point ones (the integer ones have to be flat, the compiler already makes them so in both stages)
+            static const std::regex Interpolation{R"(\b(?:flat|noperspective|smooth|centroid|sample)\s+((?:in|out)\s+(?:(?:highp|mediump|lowp)\s+)?(?:float|vec[234])\b))"};
+            std::string glsl{compiler.compile()};
+            std::string previous;
+            while (previous != glsl) { // A varying can have two of them (centroid flat)
+                previous = glsl;
+                glsl = std::regex_replace(previous, Interpolation, "$1");
+            }
+            return glsl;
         } catch (const spirv_cross::CompilerError &e) {
             throw exception("SPIRV-Cross failed: {}", e.what());
         }
