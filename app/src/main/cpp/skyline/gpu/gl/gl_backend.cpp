@@ -16,6 +16,7 @@
 #include "gl_texture_cache.h"
 #include "gl_render_target_cache.h"
 #include "gl_shader_test.h"
+#include "gl_caps.h"
 #include "gl_draw.h"
 #include "gl_backend.h"
 
@@ -160,11 +161,14 @@ namespace skyline::gpu::gl {
             u32 raw{static_cast<u32>(coeff)};
             if (raw >= 0x4000) {
                 switch (raw) {
-                    case 0xC900: // Dual source blending needs an extension that isn't used yet
+                    case 0xC900: // Dual source blending: GL_SRC1_COLOR_EXT, GL_ONE_MINUS_SRC1_COLOR_EXT, GL_SRC1_ALPHA_EXT and GL_ONE_MINUS_SRC1_ALPHA_EXT with GL_EXT_blend_func_extended, otherwise ONE
+                        return GlCapabilities::Get().blendFuncExtended ? 0x88F9U : static_cast<u32>(GL_ONE);
                     case 0xC901:
+                        return GlCapabilities::Get().blendFuncExtended ? 0x88FAU : static_cast<u32>(GL_ONE);
                     case 0xC902:
+                        return GlCapabilities::Get().blendFuncExtended ? 0x8589U : static_cast<u32>(GL_ONE);
                     case 0xC903:
-                        return GL_ONE;
+                        return GlCapabilities::Get().blendFuncExtended ? 0x88FBU : static_cast<u32>(GL_ONE);
                     default:
                         return raw & ~0x4000U; // 0x4300 is GL_SRC_COLOR (0x0300), 0xC001 is GL_CONSTANT_COLOR (0x8001)...
                 }
@@ -521,7 +525,11 @@ namespace skyline::gpu::gl {
         }
 
         // The polygon mode: OpenGL ES can only fill the polygons, so the triangles are drawn as lines (their edges) or as points (their vertices) with indices that are made here
-        if (layout.polygonMode != 0 && (topology == DrawTopology::Triangles || topology == DrawTopology::TriangleStrip || topology == DrawTopology::TriangleFan)) {
+        // With GL_NV_polygon_mode the driver draws the polygons as lines or points itself
+        u8 nativePolygonMode{};
+        if (layout.polygonMode != 0 && GlCapabilities::Get().polygonMode)
+            nativePolygonMode = layout.polygonMode;
+        else if (layout.polygonMode != 0 && (topology == DrawTopology::Triangles || topology == DrawTopology::TriangleStrip || topology == DrawTopology::TriangleFan)) {
             if (count > (1U << 20)) {
                 drawStats.tooLarge++;
                 return;
@@ -580,6 +588,7 @@ namespace skyline::gpu::gl {
 
         auto command{std::make_shared<GlDrawCommand>()};
         command->pipelineId = layout.pipelineId;
+        command->nativePolygonMode = nativePolygonMode;
         command->mode = mode;
         // The color render targets by slot (a slot that has no render target, or one that isn't mapped, stays empty)
         u32 colorSlots{std::min<u32>(registers.ctSelect.count, 8)};

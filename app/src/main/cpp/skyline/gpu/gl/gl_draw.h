@@ -244,6 +244,7 @@ namespace skyline::gpu::gl {
         bool primitiveRestart{};
         bool depthBiasEnable{};
         bool depthClampEnable{};
+        u8 nativePolygonMode{}; //!< 1 for lines and 2 for points when the driver has GL_NV_polygon_mode (otherwise the indices are made into lines or points), 0 for filled polygons
         u32 patchSize{};
         float depthBiasUnits{}, depthBiasSlope{};
         std::array<float, 4> blendConstants{};

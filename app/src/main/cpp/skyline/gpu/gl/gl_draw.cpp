@@ -13,6 +13,7 @@
 #include "gl_render_target_cache.h"
 #include "gl_texture_cache.h"
 #include "gl_shader_test.h"
+#include "gl_caps.h"
 #include "gl_draw.h"
 
 namespace skyline::gpu::gl {
@@ -382,7 +383,11 @@ namespace skyline::gpu::gl {
                 case M::ClampToBorder:
                 case M::MirrorClampToBorder:
                     return GL_CLAMP_TO_BORDER;
-                default: // Clamp, mirror clamp: no equivalent in OpenGL ES, the edge is the closest
+                case M::MirrorClampToEdge:
+                case M::MirrorClamp:
+                    // GL_MIRROR_CLAMP_TO_EDGE_EXT if the driver has GL_EXT_texture_mirror_clamp_to_edge, otherwise clamp to the edge is the closest
+                    return GlCapabilities::Get().mirrorClampToEdge ? 0x8743U : static_cast<u32>(GL_CLAMP_TO_EDGE);
+                default: // Clamp: no equivalent in OpenGL ES, the edge is the closest
                     return GL_CLAMP_TO_EDGE;
             }
         }
@@ -485,6 +490,8 @@ namespace skyline::gpu::gl {
             glSamplerParameteri(sampler, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
             glSamplerParameteri(sampler, GL_TEXTURE_COMPARE_FUNC, static_cast<GLint>(CompareFunction(control.depthCompareOp)));
         }
+        if (GlCapabilities::Get().anisotropic)
+            glSamplerParameterf(sampler, 0x84FE, control.MaxAnisotropy()); // GL_TEXTURE_MAX_ANISOTROPY_EXT
         glSamplerParameterf(sampler, GL_TEXTURE_MIN_LOD, control.MinLodClamp());
         glSamplerParameterf(sampler, GL_TEXTURE_MAX_LOD, control.MaxLodClamp());
         const GLfloat border[4]{control.borderColorR, control.borderColorG, control.borderColorB, control.borderColorA};
@@ -816,11 +823,8 @@ namespace skyline::gpu::gl {
             stats.patchDraws++;
         }
 
-        // Depth clamp: only with GL_EXT_depth_clamp
-        static const bool hasDepthClamp{[] {
-            const auto *extensions{reinterpret_cast<const char *>(glGetString(GL_EXTENSIONS))};
-            return extensions && std::strstr(extensions, "GL_EXT_depth_clamp") != nullptr;
-        }()};
+        // Depth clamp: only with GL_EXT_depth_clamp (see GlCapabilities)
+        const bool hasDepthClamp{GlCapabilities::Get().depthClamp};
         constexpr GLenum DepthClampEnum{0x864F}; // GL_DEPTH_CLAMP_EXT
         if (hasDepthClamp) {
             if (command.depthClampEnable)
@@ -856,6 +860,12 @@ namespace skyline::gpu::gl {
                 context.renderTargets.NoteUse(colorTargets[i], GlRenderTargetCache::Use::Draw);
         if (depthTarget)
             context.renderTargets.NoteUse(depthTarget, GlRenderTargetCache::Use::Draw);
+
+        // The polygon mode with GL_NV_polygon_mode (without it the backend makes lines or points out of the triangles, see RecordDraw)
+        using PolygonModeFunction = void (*)(GLenum, GLenum);
+        static const PolygonModeFunction polygonModeNv{GlCapabilities::Get().polygonMode ? reinterpret_cast<PolygonModeFunction>(eglGetProcAddress("glPolygonModeNV")) : nullptr};
+        if (polygonModeNv && command.nativePolygonMode)
+            polygonModeNv(GL_FRONT_AND_BACK, command.nativePolygonMode == 1 ? 0x1B01U : 0x1B00U); // GL_LINE_NV, GL_POINT_NV
 
         // The depth offset of the polygons (the clamp of the offset needs an extension) and the constant color of the blending
         if (command.depthBiasEnable) {
@@ -1061,6 +1071,8 @@ namespace skyline::gpu::gl {
         glDisable(GL_STENCIL_TEST);
         glDisable(GL_PRIMITIVE_RESTART_FIXED_INDEX);
         glDisable(GL_POLYGON_OFFSET_FILL);
+        if (polygonModeNv && command.nativePolygonMode)
+            polygonModeNv(GL_FRONT_AND_BACK, 0x1B02U); // GL_FILL_NV
         if (hasDepthClamp)
             glDisable(DepthClampEnum);
         for (u32 i{}; i < command.colorTargetCount; i++)

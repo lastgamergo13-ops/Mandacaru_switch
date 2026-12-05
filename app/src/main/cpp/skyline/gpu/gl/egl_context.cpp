@@ -3,7 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <common.h>
-#include "egl_context.h" // Includes <EGL/egl.h>, which <EGL/eglext.h> needs to be included after
+#include "egl_context.h"
+#include "gl_caps.h" // Includes <EGL/egl.h>, which <EGL/eglext.h> needs to be included after
 #include <EGL/eglext.h>
 #include <GLES3/gl32.h>
 
@@ -187,6 +188,11 @@ namespace skyline::gpu::gl {
         }
         if (!line.empty())
             LOGINF("OpenGL ES extensions: {}", line);
+
+        // What the driver has decides what the backend uses and what it emulates
+        auto &capabilities{GlCapabilities::Get()};
+        capabilities.Initialize(info);
+        capabilities.LogReport();
     }
 
     bool ProbeOpenGlEs32(ANativeWindow *window) {

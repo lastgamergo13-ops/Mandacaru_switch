@@ -278,6 +278,7 @@ add_library(skyline SHARED
         ${source_DIR}/skyline/gpu/gl/gl_texture_cache.cpp
         ${source_DIR}/skyline/gpu/gl/gl_buffer_cache.cpp
         ${source_DIR}/skyline/gpu/gl/gl_backend.cpp
+        ${source_DIR}/skyline/gpu/gl/gl_caps.cpp
         ${source_DIR}/skyline/gpu/gl/gl_draw.cpp
         ${source_DIR}/skyline/gpu/gl/gl_draw_textures.cpp
         ${source_DIR}/skyline/gpu/gl/gl_shader_test.cpp

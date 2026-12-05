@@ -3,6 +3,7 @@
 #include <array>
 #include <cstring>
 #include <GLES3/gl32.h>
+#include "gl_caps.h"
 #include "gl_format.h"
 
 namespace skyline::gpu::gl {
@@ -16,6 +17,10 @@ namespace skyline::gpu::gl {
 
         constexpr GlFormat Astc(u32 index, bool srgb) {
             return GlFormat{(srgb ? AstcSrgbBase : AstcBase) + index, 0, 0, true, false, srgb, Conversion::None, Swizzle::None, 0};
+        }
+
+        constexpr GlFormat Compressed(u32 internalFormat, bool srgb, Swizzle swizzle = Swizzle::None) {
+            return GlFormat{internalFormat, 0, 0, true, false, srgb, Conversion::None, swizzle, 0};
         }
 
         // The formats that are handed out by GetGlFormat
@@ -42,6 +47,31 @@ namespace skyline::gpu::gl {
         const GlFormat D24UnormS8Uint{Depth(GL_DEPTH24_STENCIL8, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, 4, 2)};
         const GlFormat D32Sfloat{Depth(GL_DEPTH_COMPONENT32F, GL_DEPTH_COMPONENT, GL_FLOAT, 4, 1)};
         const GlFormat D32SfloatS8Uint{Depth(GL_DEPTH32F_STENCIL8, GL_DEPTH_STENCIL, GL_FLOAT_32_UNSIGNED_INT_24_8_REV, 8, 2)};
+
+        // The BC formats that the driver takes compressed (the blocks of the guest are the ones of OpenGL): GL_EXT_texture_compression_s3tc, _s3tc_srgb, _rgtc and _bptc
+        const GlFormat Bc1RgbaNative{Compressed(0x83F1, false)};
+        const GlFormat Bc1RgbaSrgbNative{Compressed(0x8C4D, true)};
+        const GlFormat Bc2Native{Compressed(0x83F2, false)};
+        const GlFormat Bc2SrgbNative{Compressed(0x8C4E, true)};
+        const GlFormat Bc3Native{Compressed(0x83F3, false)};
+        const GlFormat Bc3SrgbNative{Compressed(0x8C4F, true)};
+        const GlFormat Bc4Native{Compressed(0x8DBB, false, Swizzle::Gray)};
+        const GlFormat Bc4SignedNative{Compressed(0x8DBC, false, Swizzle::Gray)};
+        const GlFormat Bc5Native{Compressed(0x8DBD, false, Swizzle::RedGreen)};
+        const GlFormat Bc5SignedNative{Compressed(0x8DBE, false, Swizzle::RedGreen)};
+        const GlFormat Bc6Native{Compressed(0x8E8F, false)};
+        const GlFormat Bc6SignedNative{Compressed(0x8E8E, false)};
+        const GlFormat Bc7Native{Compressed(0x8E8C, false)};
+        const GlFormat Bc7SrgbNative{Compressed(0x8E8D, true)};
+
+        // The 16 bit normalized formats the driver has (GL_EXT_texture_norm16)
+        const GlFormat R16UnormNative{Plain(0x822A, GL_RED, GL_UNSIGNED_SHORT, 2, false, false, Swizzle::Gray)};
+        const GlFormat Rg16UnormNative{Plain(0x822C, GL_RG, GL_UNSIGNED_SHORT, 4, false, false, Swizzle::RedGreen)};
+        const GlFormat R16SnormNative{Plain(0x8F98, GL_RED, GL_SHORT, 2, false, false, Swizzle::Gray)};
+        const GlFormat Rg16SnormNative{Plain(0x8F99, GL_RG, GL_SHORT, 4, false, false, Swizzle::RedGreen)};
+
+        // B5G6R5 has the red and blue channels the other way than OpenGL ES, they are swapped when the texture is uploaded
+        const GlFormat B5G6R5{Plain(GL_RGB565, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, 2, false, false, Swizzle::None, Conversion::B5G6R5ToR5G6B5)};
 
         // OpenGL ES 3.2 has 16 bit normalized textures only with GL_EXT_texture_norm16, which the test device doesn't have: they are 16 bit floats (the values from 0 to 1 keep about 11 bits)
         const GlFormat R16Unorm{Plain(GL_R16F, GL_RED, GL_FLOAT, 4, false, false, Swizzle::Gray, Conversion::Unorm16ToFloat)};
@@ -110,10 +140,11 @@ namespace skyline::gpu::gl {
             case F::eD24UnormS8Uint: return &D24UnormS8Uint;
             case F::eD32Sfloat: return &D32Sfloat;
             case F::eD32SfloatS8Uint: return &D32SfloatS8Uint;
-            case F::eR16Unorm: return &R16Unorm;
-            case F::eR16G16Unorm: return &Rg16Unorm;
-            case F::eR16Snorm: return &R16Snorm;
-            case F::eR16G16Snorm: return &Rg16Snorm;
+            case F::eR16Unorm: return GlCapabilities::Get().norm16 ? &R16UnormNative : &R16Unorm;
+            case F::eR16G16Unorm: return GlCapabilities::Get().norm16 ? &Rg16UnormNative : &Rg16Unorm;
+            case F::eR16Snorm: return GlCapabilities::Get().norm16 ? &R16SnormNative : &R16Snorm;
+            case F::eR16G16Snorm: return GlCapabilities::Get().norm16 ? &Rg16SnormNative : &Rg16Snorm;
+            case F::eB5G6R5UnormPack16: return &B5G6R5;
             case F::eR16Sfloat: return &R16Sfloat;
             case F::eR16G16Sfloat: return &Rg16Sfloat;
             case F::eR16G16B16A16Sfloat: return &Rgba16Sfloat;
@@ -129,20 +160,20 @@ namespace skyline::gpu::gl {
             case F::eA2B10G10R10UnormPack32: return &A2B10G10R10Unorm;
             case F::eB10G11R11UfloatPack32: return &B10G11R11Ufloat;
 
-            case F::eBc1RgbaUnormBlock: return &Bc1Rgba;
-            case F::eBc1RgbaSrgbBlock: return &Bc1RgbaSrgb;
-            case F::eBc2UnormBlock: return &Bc2;
-            case F::eBc2SrgbBlock: return &Bc2Srgb;
-            case F::eBc3UnormBlock: return &Bc3;
-            case F::eBc3SrgbBlock: return &Bc3Srgb;
-            case F::eBc4UnormBlock: return &Bc4;
-            case F::eBc4SnormBlock: return &Bc4Signed;
-            case F::eBc5UnormBlock: return &Bc5;
-            case F::eBc5SnormBlock: return &Bc5Signed;
-            case F::eBc6HUfloatBlock: return &Bc6;
-            case F::eBc6HSfloatBlock: return &Bc6Signed;
-            case F::eBc7UnormBlock: return &Bc7;
-            case F::eBc7SrgbBlock: return &Bc7Srgb;
+            case F::eBc1RgbaUnormBlock: return GlCapabilities::Get().s3tc ? &Bc1RgbaNative : &Bc1Rgba;
+            case F::eBc1RgbaSrgbBlock: return GlCapabilities::Get().s3tcSrgb ? &Bc1RgbaSrgbNative : &Bc1RgbaSrgb;
+            case F::eBc2UnormBlock: return GlCapabilities::Get().s3tc ? &Bc2Native : &Bc2;
+            case F::eBc2SrgbBlock: return GlCapabilities::Get().s3tcSrgb ? &Bc2SrgbNative : &Bc2Srgb;
+            case F::eBc3UnormBlock: return GlCapabilities::Get().s3tc ? &Bc3Native : &Bc3;
+            case F::eBc3SrgbBlock: return GlCapabilities::Get().s3tcSrgb ? &Bc3SrgbNative : &Bc3Srgb;
+            case F::eBc4UnormBlock: return GlCapabilities::Get().rgtc ? &Bc4Native : &Bc4;
+            case F::eBc4SnormBlock: return GlCapabilities::Get().rgtc ? &Bc4SignedNative : &Bc4Signed;
+            case F::eBc5UnormBlock: return GlCapabilities::Get().rgtc ? &Bc5Native : &Bc5;
+            case F::eBc5SnormBlock: return GlCapabilities::Get().rgtc ? &Bc5SignedNative : &Bc5Signed;
+            case F::eBc6HUfloatBlock: return GlCapabilities::Get().bptc ? &Bc6Native : &Bc6;
+            case F::eBc6HSfloatBlock: return GlCapabilities::Get().bptc ? &Bc6SignedNative : &Bc6Signed;
+            case F::eBc7UnormBlock: return GlCapabilities::Get().bptc ? &Bc7Native : &Bc7;
+            case F::eBc7SrgbBlock: return GlCapabilities::Get().bptc ? &Bc7SrgbNative : &Bc7Srgb;
 
             case F::eAstc4x4UnormBlock: return &AstcUnorm[0];
             case F::eAstc5x4UnormBlock: return &AstcUnorm[1];

@@ -27,6 +27,18 @@ namespace skyline::gpu::gl {
             if (format.conversion == Conversion::None)
                 return linear;
 
+            if (format.conversion == Conversion::B5G6R5ToR5G6B5) {
+                size_t count{linear.size() / sizeof(u16)};
+                converted.resize(count * sizeof(u16));
+                for (size_t i{}; i < count; i++) {
+                    u16 value;
+                    std::memcpy(&value, linear.data() + i * sizeof(u16), sizeof(u16));
+                    u16 result{static_cast<u16>(((value & 0x1F) << 11) | (value & 0x7E0) | (value >> 11))};
+                    std::memcpy(converted.data() + i * sizeof(u16), &result, sizeof(u16));
+                }
+                return converted;
+            }
+
             if (format.conversion == Conversion::Snorm16ToFloat) {
                 size_t count{linear.size() / sizeof(i16)};
                 converted.resize(count * sizeof(float));

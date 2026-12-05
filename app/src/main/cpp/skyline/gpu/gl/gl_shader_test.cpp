@@ -297,9 +297,16 @@ namespace skyline::gpu::gl {
     }
 
     void GlShaderTest::Process() {
-        constexpr size_t PipelinesPerCall{5};
+        // The pipelines are linked until a time budget is used (the games ask for many at once and a frame can't wait too long): at least one per call, and more when there are many waiting
+        auto start{std::chrono::steady_clock::now()};
+        size_t pendingCount;
+        {
+            std::scoped_lock lock{mutex};
+            pendingCount = pending.size();
+        }
+        auto budget{std::chrono::milliseconds{pendingCount > 20 ? 60 : 12}};
 
-        for (size_t i{}; i < PipelinesPerCall; i++) {
+        for (size_t i{}; i < 64; i++) {
             Pending pipeline;
             {
                 std::scoped_lock lock{mutex};
@@ -309,6 +316,9 @@ namespace skyline::gpu::gl {
                 pending.pop_front();
             }
             Link(pipeline);
+
+            if (std::chrono::steady_clock::now() - start > budget)
+                break;
         }
 
         LogSummary();
