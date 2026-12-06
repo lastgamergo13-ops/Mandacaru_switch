@@ -17,6 +17,7 @@ namespace skyline::gpu::gl {
         rgtc = has("GL_EXT_texture_compression_rgtc");
         bptc = has("GL_EXT_texture_compression_bptc");
         astc = has("GL_KHR_texture_compression_astc_ldr");
+        renderSnorm = has("GL_EXT_render_snorm");
         depthClamp = has("GL_EXT_depth_clamp");
         clipControl = has("GL_EXT_clip_control");
         baseInstance = has("GL_EXT_base_instance");
@@ -57,6 +58,7 @@ namespace skyline::gpu::gl {
             {"GL_EXT_texture_compression_rgtc", rgtc, "NATIVE: BC4 and BC5 are uploaded compressed", "EMULATED: BC4 and BC5 are decoded on the CPU"},
             {"GL_EXT_texture_compression_bptc", bptc, "NATIVE: BC6H and BC7 are uploaded compressed", "EMULATED: BC6H and BC7 are decoded on the CPU"},
             {"GL_KHR_texture_compression_astc_ldr", astc, "NATIVE: ASTC textures are uploaded compressed", "NOT EMULATED: ASTC textures can't be made"},
+            {"GL_EXT_render_snorm", renderSnorm, "NATIVE: the signed normalized formats (R8, RG8, RGBA8, R16, RG16) are render targets", "EMULATED: they are 16 bit floats (the values from -1 to 1 are kept), converted when the texture is uploaded"},
             {"GL_EXT_clip_control", clipControl, "NATIVE: the clip space of Vulkan (depth from 0 to 1, Y flipped)", "NOT EMULATED: the images come out upside down and the depth is from -1 to 1"},
             {"GL_EXT_depth_clamp", depthClamp, "NATIVE: depth clamp", "NOT EMULATED: the geometry past the near and far planes is clipped"},
             {"GL_EXT_base_instance", baseInstance, "AVAILABLE, NOT USED: the base instance of OpenGL divides differently, the offset of the instanced streams is used", "EMULATED: the base instance moves the start of the instanced vertex streams"},

@@ -75,6 +75,10 @@ namespace skyline::gpu::gl {
 
         // OpenGL ES 3.2 has 16 bit normalized textures only with GL_EXT_texture_norm16, which the test device doesn't have: they are 16 bit floats (the values from 0 to 1 keep about 11 bits)
         const GlFormat R16Unorm{Plain(GL_R16F, GL_RED, GL_FLOAT, 4, false, false, Swizzle::Gray, Conversion::Unorm16ToFloat)};
+        // The signed normalized formats aren't color renderable in OpenGL ES without GL_EXT_render_snorm and the games draw to them: 16 bit floats keep the values from -1 to 1
+        const GlFormat R8SnormEmulated{Plain(GL_R16F, GL_RED, GL_FLOAT, 4, false, false, Swizzle::Gray, Conversion::Snorm8ToFloat)};
+        const GlFormat Rg8SnormEmulated{Plain(GL_RG16F, GL_RG, GL_FLOAT, 8, false, false, Swizzle::RedGreen, Conversion::Snorm8ToFloat)};
+        const GlFormat Rgba8SnormEmulated{Plain(GL_RGBA16F, GL_RGBA, GL_FLOAT, 16, false, false, Swizzle::None, Conversion::Snorm8ToFloat)};
         const GlFormat R16Snorm{Plain(GL_R16F, GL_RED, GL_FLOAT, 4, false, false, Swizzle::Gray, Conversion::Snorm16ToFloat)};
         const GlFormat Rg16Snorm{Plain(GL_RG16F, GL_RG, GL_FLOAT, 8, false, false, Swizzle::RedGreen, Conversion::Snorm16ToFloat)};
         const GlFormat Rg16Unorm{Plain(GL_RG16F, GL_RG, GL_FLOAT, 8, false, false, Swizzle::RedGreen, Conversion::Unorm16ToFloat)};
@@ -123,14 +127,14 @@ namespace skyline::gpu::gl {
         using F = vk::Format;
         switch (format) {
             case F::eR8Unorm: return &R8Unorm;
-            case F::eR8Snorm: return &R8Snorm;
+            case F::eR8Snorm: return GlCapabilities::Get().renderSnorm ? &R8Snorm : &R8SnormEmulated;
             case F::eR8Uint: return &R8Uint;
             case F::eR8Sint: return &R8Sint;
             case F::eR8G8Unorm: return &Rg8Unorm;
-            case F::eR8G8Snorm: return &Rg8Snorm;
+            case F::eR8G8Snorm: return GlCapabilities::Get().renderSnorm ? &Rg8Snorm : &Rg8SnormEmulated;
             case F::eR8G8B8A8Unorm: return &Rgba8Unorm;
             case F::eR8G8B8A8Srgb: return &Rgba8Srgb;
-            case F::eR8G8B8A8Snorm: return &Rgba8Snorm;
+            case F::eR8G8B8A8Snorm: return GlCapabilities::Get().renderSnorm ? &Rgba8Snorm : &Rgba8SnormEmulated;
             case F::eR8G8B8A8Uint: return &Rgba8Uint;
             case F::eR8G8B8A8Sint: return &Rgba8Sint;
             case F::eB8G8R8A8Unorm: return &Bgra8Unorm;
@@ -142,8 +146,8 @@ namespace skyline::gpu::gl {
             case F::eD32SfloatS8Uint: return &D32SfloatS8Uint;
             case F::eR16Unorm: return GlCapabilities::Get().norm16 ? &R16UnormNative : &R16Unorm;
             case F::eR16G16Unorm: return GlCapabilities::Get().norm16 ? &Rg16UnormNative : &Rg16Unorm;
-            case F::eR16Snorm: return GlCapabilities::Get().norm16 ? &R16SnormNative : &R16Snorm;
-            case F::eR16G16Snorm: return GlCapabilities::Get().norm16 ? &Rg16SnormNative : &Rg16Snorm;
+            case F::eR16Snorm: return GlCapabilities::Get().norm16 && GlCapabilities::Get().renderSnorm ? &R16SnormNative : &R16Snorm;
+            case F::eR16G16Snorm: return GlCapabilities::Get().norm16 && GlCapabilities::Get().renderSnorm ? &Rg16SnormNative : &Rg16Snorm;
             case F::eB5G6R5UnormPack16: return &B5G6R5;
             case F::eR16Sfloat: return &R16Sfloat;
             case F::eR16G16Sfloat: return &Rg16Sfloat;

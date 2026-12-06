@@ -14,6 +14,7 @@ namespace skyline::gpu::gl {
         bool norm16{}; //!< GL_EXT_texture_norm16: R16, RG16 and their signed versions as textures and render targets
         bool s3tc{}, s3tcSrgb{}, rgtc{}, bptc{}; //!< BC1 to BC3, their sRGB versions, BC4 and BC5, BC6H and BC7 as compressed textures
         bool astc{}; //!< ASTC LDR textures
+        bool renderSnorm{}; //!< GL_EXT_render_snorm: the signed normalized formats can be render targets
         bool depthClamp{}; //!< GL_EXT_depth_clamp
         bool clipControl{}; //!< GL_EXT_clip_control: the clip space of Vulkan (the depth from 0 to 1 and the Y axis flipped)
         bool baseInstance{}; //!< GL_EXT_base_instance

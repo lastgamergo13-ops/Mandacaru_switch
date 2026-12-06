@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+#include <GLES3/gl32.h>
 #include <common.h>
 #include "gl_command_queue.h"
 #include "gl_draw.h"
@@ -31,9 +32,18 @@ namespace skyline::gpu::gl {
         }
 
         u32 total{static_cast<u32>(pending.size())}, index{};
+        static u32 failures{};
         for (auto &command : pending) {
             TraceDrain(++index, total);
-            command(context);
+            try {
+                command(context);
+            } catch (const std::exception &e) {
+                // A command that can't be done (a framebuffer that isn't complete, a texture that can't be made) is skipped: the rest of the frame is still drawn and the emulator goes on
+                failures++;
+                if (failures <= 30 || failures % 1000 == 0)
+                    LOGINF("OpenGL ES command {} of {} failed and was skipped ({} so far): {}", index, total, failures, e.what());
+                while (glGetError() != GL_NO_ERROR) {}
+            }
         }
         TraceDrain(0, 0);
     }
