@@ -6,6 +6,7 @@
 #include <string_view>
 #include <GLES3/gl32.h>
 #include <EGL/egl.h>
+#include <cstdio>
 #include <cstring>
 #include <gpu/interconnect/common/tsc.h>
 #include <fmt/format.h>
@@ -227,6 +228,18 @@ namespace skyline::gpu::gl {
                 LOGINF("OpenGL ES compute dispatches since the last report:{}", text);
                 computeUses.clear();
             }
+        }
+
+        {
+            // The memory of the whole process (the system kills it when it takes too much)
+            u64 residentPages{};
+            if (std::FILE *statm{std::fopen("/proc/self/statm", "r")}) {
+                unsigned long long size{}, resident{};
+                if (std::fscanf(statm, "%llu %llu", &size, &resident) == 2)
+                    residentPages = resident;
+                std::fclose(statm);
+            }
+            LOGINF("OpenGL ES process memory: {} MB resident", residentPages * 4096 / (1024 * 1024));
         }
 
         LOGINF("OpenGL ES draws so far: {} recorded, {} executed, {} with an OpenGL ES error; skipped: no pipeline {}, program not linked {}, no color target {}, topology {}, transform feedback {}, vertex format {}, unmapped memory {}, too much data {}, uniform blocks past the bindings {}; {} draw(s) flipped vertically; texture bindings {} ({} from render targets, {} through another format, {} unavailable, {} of the memory of a render target that matched none); draws with: culling {}, scissor {}, blending {}, depth test {}, stencil test {}, several targets {}, only depth {}, depth bias {}, primitive restart {}, patches {}, quads converted {}, polygon mode lines or points {}",
@@ -518,6 +531,109 @@ namespace skyline::gpu::gl {
             glDeleteSamplers(1, &sampler);
     }
 
+    namespace {
+        /**
+         * @brief The color of the center texel of the first level of a texture (a temporary framebuffer reads it), for the frame capture of the log: it says if a texture that a draw samples has anything in it
+         */
+        std::string ProbeTexture(GlTexture &texture) {
+            const auto &format{texture.Format()};
+            if (format.compressed || format.depthStencil || format.isInteger || texture.Target() != GL_TEXTURE_2D)
+                return "not read";
+
+            static u32 framebuffer{};
+            if (!framebuffer)
+                glGenFramebuffers(1, &framebuffer);
+            GLint previous{};
+            glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previous);
+            while (glGetError() != GL_NO_ERROR) {}
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
+            glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture.Name(), 0);
+
+            std::string result{"not readable"};
+            if (glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
+                glReadBuffer(GL_COLOR_ATTACHMENT0);
+                bool isFloat{format.type == GL_FLOAT || format.type == GL_HALF_FLOAT || format.type == GL_UNSIGNED_INT_10F_11F_11F_REV};
+                GLint x{static_cast<GLint>(texture.Width() / 2)}, y{static_cast<GLint>(texture.Height() / 2)};
+                if (isFloat) {
+                    float rgba[4]{};
+                    glReadPixels(x, y, 1, 1, GL_RGBA, GL_FLOAT, rgba);
+                    result = fmt::format("({:.2f}, {:.2f}, {:.2f}, {:.2f})", rgba[0], rgba[1], rgba[2], rgba[3]);
+                } else {
+                    u8 rgba[4]{};
+                    glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+                    result = fmt::format("({:.2f}, {:.2f}, {:.2f}, {:.2f})", rgba[0] / 255.0f, rgba[1] / 255.0f, rgba[2] / 255.0f, rgba[3] / 255.0f);
+                }
+                if (glGetError() != GL_NO_ERROR)
+                    result = "not readable";
+            }
+            glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(previous));
+            return result;
+        }
+    }
+
+    void GlDrawResources::BindTextures(GlRenderContext &context, const std::vector<GlTextureBinding> &textures, GlDrawStats &stats, std::string *captureText) {
+        for (const auto &binding : textures) {
+            if (binding.unit >= DrawMaxTextureBindings)
+                continue;
+
+            stats.textureBindings++;
+            GlTexture *texture{context.renderTargets.Find(binding.guest)}; // A render target that was drawn to is sampled from the texture that the draws wrote
+            std::shared_ptr<GlTexture> uploaded;
+            if (texture) {
+                stats.renderTargetTextures++;
+                context.renderTargets.NoteUse(texture, GlRenderTargetCache::Use::Sample);
+            } else if ((texture = context.renderTargets.FindCompatible(binding.guest))) {
+                // The same memory and size with another format (the guest samples an sRGB render target as a normalized texture, for example): the render target is still what has the image
+                stats.renderTargetTextures++;
+                stats.relaxedRenderTargetTextures++;
+                context.renderTargets.NoteUse(texture, GlRenderTargetCache::Use::SampleRelaxed);
+            } else {
+                try {
+                    uploaded = context.textures.FindOrCreate(binding.guest);
+                    texture = uploaded.get();
+                    if (context.renderTargets.FindByAddress(binding.guest.mappings.empty() ? nullptr : binding.guest.mappings.front().data())) {
+                        stats.textureMemoryMismatches++; // The memory is the one of a render target but no render target matched: what is sampled is a copy of the guest memory, which the GPU didn't write
+                        context.renderTargets.LogMismatch(binding.guest);
+                    }
+                } catch (const std::exception &e) {
+                    stats.textureUnavailable++;
+                    if (loggedTextureFailures < 12) {
+                        loggedTextureFailures++;
+                        LOGINF("OpenGL ES draw: texture {}x{} {} can't be sampled: {}", binding.guest.dimensions.width, binding.guest.dimensions.height, (binding.guest.format ? vk::to_string(binding.guest.format->vkFormat) : std::string{"unknown"}), e.what());
+                    }
+                }
+            }
+
+            if (captureText)
+                *captureText += fmt::format(" [unit {}: {}x{} {} at {} ({} mapping(s), tiling {}, {} layer(s), view {}){} center {}]", binding.unit, binding.guest.dimensions.width, binding.guest.dimensions.height,
+                                               binding.guest.format ? vk::to_string(binding.guest.format->vkFormat) : std::string{"?"}, fmt::ptr(binding.guest.mappings.empty() ? nullptr : binding.guest.mappings.front().data()),
+                                               binding.guest.mappings.size(), static_cast<u32>(binding.guest.tileConfig.mode), binding.guest.layerCount, vk::to_string(binding.guest.viewType),
+                                               texture ? (context.renderTargets.Find(binding.guest) ? " render target" : (context.renderTargets.FindCompatible(binding.guest) ? " render target through another format" : " from memory")) : " NONE",
+                                               texture ? ProbeTexture(*texture) : std::string{"-"});
+            glActiveTexture(GL_TEXTURE0 + binding.unit);
+            if (!texture) {
+                glBindTexture(GL_TEXTURE_2D, 0);
+                glBindSampler(binding.unit, 0);
+                continue;
+            }
+
+            glBindTexture(texture->Target(), texture->Name());
+            u32 packedSwizzle{static_cast<u32>(binding.swizzle[0]) | static_cast<u32>(binding.swizzle[1]) << 8 | static_cast<u32>(binding.swizzle[2]) << 16 | static_cast<u32>(binding.swizzle[3]) << 24};
+            if (appliedSwizzle.size() > 4096)
+                appliedSwizzle.clear(); // Textures that were destroyed leave entries behind, the next bindings set their swizzle again
+            auto applied{appliedSwizzle.find(texture->Id())};
+            if (applied == appliedSwizzle.end() || applied->second != packedSwizzle) {
+                const u32 parameters[4]{GL_TEXTURE_SWIZZLE_R, GL_TEXTURE_SWIZZLE_G, GL_TEXTURE_SWIZZLE_B, GL_TEXTURE_SWIZZLE_A};
+                for (u32 channel{}; channel < 4; channel++)
+                    glTexParameteri(texture->Target(), parameters[channel], static_cast<GLint>(ResolveSwizzle(binding.swizzle[channel], channel, texture->Format().swizzle)));
+                appliedSwizzle[texture->Id()] = packedSwizzle;
+            }
+            glBindSampler(binding.unit, GetSampler(binding.sampler, texture->Format().isInteger || texture->Format().depthStencil != 0));
+        }
+        glActiveTexture(GL_TEXTURE0);
+    }
+
     void GlDrawResources::BindUniformBuffers(const std::vector<GlUniformData> &uniforms, GlDrawStats &stats) {
         static const std::vector<u8> zeros(DrawUniformBlockSize);
         for (const auto &uniform : uniforms) {
@@ -585,47 +701,6 @@ namespace skyline::gpu::gl {
         }
     }
 
-    namespace {
-        /**
-         * @brief The color of the center texel of the first level of a texture (a temporary framebuffer reads it), for the frame capture of the log: it says if a texture that a draw samples has anything in it
-         */
-        std::string ProbeTexture(GlTexture &texture) {
-            const auto &format{texture.Format()};
-            if (format.compressed || format.depthStencil || format.isInteger || texture.Target() != GL_TEXTURE_2D)
-                return "not read";
-
-            static u32 framebuffer{};
-            if (!framebuffer)
-                glGenFramebuffers(1, &framebuffer);
-            GLint previous{};
-            glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previous);
-            while (glGetError() != GL_NO_ERROR) {}
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
-            glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture.Name(), 0);
-
-            std::string result{"not readable"};
-            if (glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
-                glReadBuffer(GL_COLOR_ATTACHMENT0);
-                bool isFloat{format.type == GL_FLOAT || format.type == GL_HALF_FLOAT || format.type == GL_UNSIGNED_INT_10F_11F_11F_REV};
-                GLint x{static_cast<GLint>(texture.Width() / 2)}, y{static_cast<GLint>(texture.Height() / 2)};
-                if (isFloat) {
-                    float rgba[4]{};
-                    glReadPixels(x, y, 1, 1, GL_RGBA, GL_FLOAT, rgba);
-                    result = fmt::format("({:.2f}, {:.2f}, {:.2f}, {:.2f})", rgba[0], rgba[1], rgba[2], rgba[3]);
-                } else {
-                    u8 rgba[4]{};
-                    glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-                    result = fmt::format("({:.2f}, {:.2f}, {:.2f}, {:.2f})", rgba[0] / 255.0f, rgba[1] / 255.0f, rgba[2] / 255.0f, rgba[3] / 255.0f);
-                }
-                if (glGetError() != GL_NO_ERROR)
-                    result = "not readable";
-            }
-            glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(previous));
-            return result;
-        }
-    }
-
     void GlDrawResources::BeginFrameCapture() {
         i64 now{NowMs()};
         if (captures >= 3 || now < nextCaptureMs || !GlDrawStats::Get().executed)
@@ -666,6 +741,34 @@ namespace skyline::gpu::gl {
         glUseProgram(program);
         BindUniformBuffers(command.uniforms, stats);
 
+        // The textures that the shader samples (the same way as the draws do)
+        BindTextures(context, command.textures, stats, nullptr);
+
+        // The storage images: the texture of the guest is made as a render target (so the draws that sample it find what the shader wrote) and bound to its image unit. The image formats of OpenGL ES are only some of
+        // the formats of the textures: the others can't be bound and the shader writes nowhere
+        constexpr u32 ImageFormats[]{GL_RGBA32F, GL_RGBA16F, GL_R32F, GL_RGBA8, GL_RGBA8_SNORM, GL_RGBA32UI, GL_RGBA16UI, GL_RGBA8UI, GL_R32UI, GL_RGBA32I, GL_RGBA16I, GL_RGBA8I, GL_R32I};
+        for (const auto &image : command.images) {
+            GlTexture *texture{};
+            try {
+                texture = context.renderTargets.FindOrCreate(image.guest);
+            } catch (const std::exception &e) {
+                static u32 failures{};
+                if (failures++ < 8)
+                    LOGINF("OpenGL ES compute: a storage image can't be made: {}", e.what());
+            }
+
+            if (!texture || std::ranges::find(ImageFormats, texture->Format().internalFormat) == std::end(ImageFormats) || texture->Target() != GL_TEXTURE_2D) {
+                static u32 skipped{};
+                if (skipped++ < 8)
+                    LOGINF("OpenGL ES compute: the storage image {}x{} {} can't be bound (the format has no OpenGL ES image format), the shader writes nowhere", image.guest.dimensions.width, image.guest.dimensions.height,
+                           image.guest.format ? vk::to_string(image.guest.format->vkFormat) : std::string{"?"});
+                continue;
+            }
+
+            context.renderTargets.NoteUse(texture, GlRenderTargetCache::Use::Draw);
+            glBindImageTexture(image.unit, texture->Name(), 0, GL_FALSE, 0, image.written ? GL_READ_WRITE : GL_READ_ONLY, texture->Format().internalFormat);
+        }
+
         // The storage buffers: the memory as it was when the dispatch was recorded, with what the earlier dispatches wrote applied over it
         std::vector<u8> patched;
         for (const auto &storage : command.storage) {
@@ -690,7 +793,7 @@ namespace skyline::gpu::gl {
 
         TraceCommand("compute (dispatching)");
         glDispatchCompute(command.gridX, command.gridY, command.gridZ);
-        glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
+        glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT | GL_FRAMEBUFFER_BARRIER_BIT);
 
         // What the shader wrote goes to the results, where the draws and the dispatches that come after find it
         for (const auto &storage : command.storage) {
@@ -943,65 +1046,7 @@ namespace skyline::gpu::gl {
         // The textures and samplers: the unit of a sampler is the index it has in the pipeline
         TraceDraw(command, "binding the textures");
         std::string captureTextures;
-        for (const auto &binding : command.textures) {
-            if (binding.unit >= DrawMaxTextureBindings)
-                continue;
-
-            stats.textureBindings++;
-            GlTexture *texture{context.renderTargets.Find(binding.guest)}; // A render target that was drawn to is sampled from the texture that the draws wrote
-            std::shared_ptr<GlTexture> uploaded;
-            if (texture) {
-                stats.renderTargetTextures++;
-                context.renderTargets.NoteUse(texture, GlRenderTargetCache::Use::Sample);
-            } else if ((texture = context.renderTargets.FindCompatible(binding.guest))) {
-                // The same memory and size with another format (the guest samples an sRGB render target as a normalized texture, for example): the render target is still what has the image
-                stats.renderTargetTextures++;
-                stats.relaxedRenderTargetTextures++;
-                context.renderTargets.NoteUse(texture, GlRenderTargetCache::Use::SampleRelaxed);
-            } else {
-                try {
-                    uploaded = context.textures.FindOrCreate(binding.guest);
-                    texture = uploaded.get();
-                    if (context.renderTargets.FindByAddress(binding.guest.mappings.empty() ? nullptr : binding.guest.mappings.front().data())) {
-                        stats.textureMemoryMismatches++; // The memory is the one of a render target but no render target matched: what is sampled is a copy of the guest memory, which the GPU didn't write
-                        context.renderTargets.LogMismatch(binding.guest);
-                    }
-                } catch (const std::exception &e) {
-                    stats.textureUnavailable++;
-                    if (loggedTextureFailures < 12) {
-                        loggedTextureFailures++;
-                        LOGINF("OpenGL ES draw: texture {}x{} {} can't be sampled: {}", binding.guest.dimensions.width, binding.guest.dimensions.height, (binding.guest.format ? vk::to_string(binding.guest.format->vkFormat) : std::string{"unknown"}), e.what());
-                    }
-                }
-            }
-
-            if (capturing)
-                captureTextures += fmt::format(" [unit {}: {}x{} {} at {} ({} mapping(s), tiling {}, {} layer(s), view {}){} center {}]", binding.unit, binding.guest.dimensions.width, binding.guest.dimensions.height,
-                                               binding.guest.format ? vk::to_string(binding.guest.format->vkFormat) : std::string{"?"}, fmt::ptr(binding.guest.mappings.empty() ? nullptr : binding.guest.mappings.front().data()),
-                                               binding.guest.mappings.size(), static_cast<u32>(binding.guest.tileConfig.mode), binding.guest.layerCount, vk::to_string(binding.guest.viewType),
-                                               texture ? (context.renderTargets.Find(binding.guest) ? " render target" : (context.renderTargets.FindCompatible(binding.guest) ? " render target through another format" : " from memory")) : " NONE",
-                                               texture ? ProbeTexture(*texture) : std::string{"-"});
-            glActiveTexture(GL_TEXTURE0 + binding.unit);
-            if (!texture) {
-                glBindTexture(GL_TEXTURE_2D, 0);
-                glBindSampler(binding.unit, 0);
-                continue;
-            }
-
-            glBindTexture(texture->Target(), texture->Name());
-            u32 packedSwizzle{static_cast<u32>(binding.swizzle[0]) | static_cast<u32>(binding.swizzle[1]) << 8 | static_cast<u32>(binding.swizzle[2]) << 16 | static_cast<u32>(binding.swizzle[3]) << 24};
-            if (appliedSwizzle.size() > 4096)
-                appliedSwizzle.clear(); // Textures that were destroyed leave entries behind, the next bindings set their swizzle again
-            auto applied{appliedSwizzle.find(texture->Id())};
-            if (applied == appliedSwizzle.end() || applied->second != packedSwizzle) {
-                const u32 parameters[4]{GL_TEXTURE_SWIZZLE_R, GL_TEXTURE_SWIZZLE_G, GL_TEXTURE_SWIZZLE_B, GL_TEXTURE_SWIZZLE_A};
-                for (u32 channel{}; channel < 4; channel++)
-                    glTexParameteri(texture->Target(), parameters[channel], static_cast<GLint>(ResolveSwizzle(binding.swizzle[channel], channel, texture->Format().swizzle)));
-                appliedSwizzle[texture->Id()] = packedSwizzle;
-            }
-            glBindSampler(binding.unit, GetSampler(binding.sampler, texture->Format().isInteger || texture->Format().depthStencil != 0));
-        }
-        glActiveTexture(GL_TEXTURE0);
+        BindTextures(context, command.textures, stats, capturing ? &captureTextures : nullptr);
 
         if (command.indexed) {
             TraceDraw(command, "uploading the indices");

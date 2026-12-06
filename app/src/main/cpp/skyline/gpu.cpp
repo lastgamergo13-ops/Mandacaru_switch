@@ -8,6 +8,7 @@
 #include <jvm.h>
 #include <common/settings.h>
 #include "gpu.h"
+#include "gpu/gl/gl_shader_test.h"
 
 namespace skyline::gpu {
     static vk::raii::Instance CreateInstance(const DeviceState &state, const vk::raii::Context &context) {
@@ -429,6 +430,8 @@ namespace skyline::gpu {
     void GPU::Initialise() {
         std::string titleId{state.loader->nacp->GetSaveDataOwnerId()};
         graphicsPipelineAssembler.emplace(*this, state.os->publicAppFilesPath + "vk_graphics_pipeline_cache/" + titleId);
+        if (gl::GlShaderTest::Get().IsEnabled())
+            gl::GlShaderTest::Get().SetCacheDirectory(state.os->publicAppFilesPath + "gl_program_cache/" + titleId);
         shader.emplace(state, *this,
                        state.os->publicAppFilesPath + "shader_replacements/" + titleId,
                        state.os->publicAppFilesPath + "shader_dumps/" + titleId);

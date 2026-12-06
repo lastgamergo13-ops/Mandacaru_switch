@@ -1189,6 +1189,10 @@ namespace skyline::gpu::gl {
             }
         }
 
+        // The textures and the storage images that the Vulkan interconnect just bound for the dispatch
+        CopyPublishedTextures(command->textures);
+        CopyPublishedImages(command->images);
+
         // The storage buffers: their descriptors (address and size) are in a constant buffer; the memory is copied from the address rounded down to the alignment that the shader assumes
         constexpr size_t MaxStorageBytes{32 * 1024 * 1024};
         size_t totalBytes{};

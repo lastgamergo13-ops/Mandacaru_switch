@@ -82,7 +82,8 @@ namespace skyline::gpu::gl {
         std::deque<Pending> pending;
 
         // Only used by the OpenGL ES thread
-        u64 compiledShaders{}, failedShaders{}, linkedPrograms{}, failedPrograms{};
+        u64 compiledShaders{}, failedShaders{}, linkedPrograms{}, failedPrograms{}, cachedPrograms{}, savedPrograms{};
+        std::string cacheDirectory; //!< Where the linked programs are kept between runs (the program binaries of the driver), empty for no cache, 'mutex' has to be locked
         u32 loggedFailures{};
         std::map<std::string, u64> errorCounts; //!< The first line of the error of the driver (without the position) -> how many shaders or programs had it
         std::unordered_map<u64, u32> programs; //!< The linked programs by the id of the pipeline
@@ -106,6 +107,12 @@ namespace skyline::gpu::gl {
         static GlShaderTest &Get();
 
         void Enable();
+
+        /**
+         * @brief Sets the directory where the linked programs are kept between runs: a game asks for hundreds of pipelines, the driver of the test device takes seconds for each and the binaries load in milliseconds
+         * @note A binary only loads on the driver that made it, one that doesn't load is made again
+         */
+        void SetCacheDirectory(std::string directory);
 
         bool IsEnabled() const {
             return enabled.load(std::memory_order_relaxed);

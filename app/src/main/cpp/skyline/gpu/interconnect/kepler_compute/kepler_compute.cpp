@@ -46,6 +46,7 @@ namespace skyline::gpu::interconnect::kepler_compute {
                 samplers.Update(ctx, qmd.samplerIndex == soc::gm20b::engine::kepler_compute::QMD::SamplerIndex::ViaHeaderIndex);
                 auto *glPipeline{pipelineState.Update(ctx, builder, textures, constantBuffers.boundConstantBuffers, qmd)};
                 gl::PublishComputePipeline(glPipeline->glPipelineId);
+                glPipeline->PublishGlResources(ctx, constantBuffers.boundConstantBuffers, samplers, textures);
             } catch (const std::exception &e) {
                 static bool logged{};
                 if (!logged) {

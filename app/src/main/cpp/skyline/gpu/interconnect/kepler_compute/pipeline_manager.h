@@ -57,6 +57,11 @@ namespace skyline::gpu::interconnect::kepler_compute {
         /**
          * @brief Creates a descriptor set update from the current GPU state
          */
+        /**
+         * @brief Gives the OpenGL ES backend the textures and the storage images of the shader (the same textures and samplers that the Vulkan descriptors would have, in the same order)
+         */
+        void PublishGlResources(InterconnectContext &ctx, ConstantBufferSet &constantBuffers, Samplers &samplers, Textures &textures);
+
         DescriptorUpdateInfo *SyncDescriptors(InterconnectContext &ctx, ConstantBufferSet &constantBuffers, Samplers &samplers, Textures &textures, vk::PipelineStageFlags &srcStageMask, vk::PipelineStageFlags &dstStageMask);
     };
 

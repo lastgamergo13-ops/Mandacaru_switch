@@ -19,6 +19,14 @@ namespace skyline::gpu::gl {
 
         thread_local PublishedTextures published;
 
+        struct PublishedImages {
+            std::array<GlImageBinding, DrawMaxTextureBindings> bindings;
+            std::array<bool, DrawMaxTextureBindings> valid{};
+            u32 count{};
+        };
+
+        thread_local PublishedImages publishedImages;
+
         struct PublishedDepth {
             bool valid{};
             GuestTexture guest;
@@ -72,6 +80,38 @@ namespace skyline::gpu::gl {
         static_assert(sizeof(interconnect::TextureSamplerControl) == sizeof(binding.sampler));
         std::memcpy(binding.sampler.data(), &control, sizeof(binding.sampler));
         published.valid[index] = true;
+    }
+
+    void BeginPublishImages(u32 count) {
+        if (!GlShaderTest::Get().IsEnabled())
+            return;
+
+        publishedImages.valid.fill(false);
+        publishedImages.count = std::min<u32>(count, DrawMaxTextureBindings);
+    }
+
+    void PublishImageBinding(u32 index, TextureView *view, bool written) {
+        if (index >= DrawMaxTextureBindings || !GlShaderTest::Get().IsEnabled())
+            return;
+
+        if (index >= publishedImages.count)
+            publishedImages.count = index + 1;
+
+        publishedImages.valid[index] = false;
+        if (!view || !view->texture || !view->texture->guest)
+            return;
+
+        auto &binding{publishedImages.bindings[index]};
+        binding.unit = index;
+        binding.guest = *view->texture->guest;
+        binding.written = written;
+        publishedImages.valid[index] = true;
+    }
+
+    void CopyPublishedImages(std::vector<GlImageBinding> &out) {
+        for (u32 i{}; i < publishedImages.count; i++)
+            if (publishedImages.valid[i])
+                out.push_back(publishedImages.bindings[i]);
     }
 
     void CopyPublishedTextures(std::vector<GlTextureBinding> &out) {

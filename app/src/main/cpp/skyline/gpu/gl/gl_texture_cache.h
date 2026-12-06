@@ -35,7 +35,7 @@ namespace skyline::gpu::gl {
         std::vector<std::shared_ptr<Entry>> entries;
         u64 useCounter{};
         size_t totalHostBytes{};
-        static constexpr size_t HostBudget{640ULL * 1024 * 1024}; //!< The textures that were used the longest ago are destroyed past this (the games ask for thousands of textures and the process is killed when it takes too much memory)
+        static constexpr size_t HostBudget{448ULL * 1024 * 1024}; //!< The textures that were used the longest ago are destroyed past this (the games ask for thousands of textures and the process is killed when it takes too much memory)
 
         static bool Matches(const GuestTexture &a, const GuestTexture &b);
 

@@ -85,6 +85,11 @@ namespace skyline::gpu::gl {
             return;
         lastReportMs = nowMs;
 
+        u64 approximateBytes{};
+        for (auto &entry : entries)
+            approximateBytes += static_cast<u64>(entry->texture->Width()) * entry->texture->Height() * std::max<u32>(entry->texture->Format().hostBytesPerPixel, 4);
+        LOGINF("OpenGL ES render targets: {} in the cache, about {} MB", entries.size(), approximateBytes / (1024 * 1024));
+
         u32 reported{};
         for (auto &entry : entries) {
             if (!entry->draws && !entry->clears && !entry->sampled && !entry->sampledRelaxed && !entry->presented)

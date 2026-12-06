@@ -75,6 +75,19 @@ namespace skyline::gpu::gl {
     void BeginPublishTextures(u32 count);
 
     /**
+     * @brief A storage image of a compute shader: the texture of the guest that the image unit is bound to
+     */
+    struct GlImageBinding {
+        u32 unit{};
+        GuestTexture guest{};
+        bool written{};
+    };
+
+    void BeginPublishImages(u32 count);
+    void PublishImageBinding(u32 index, TextureView *view, bool written);
+    void CopyPublishedImages(std::vector<GlImageBinding> &out);
+
+    /**
      * @brief Called by the Vulkan interconnect for every combined image sampler it binds, 'index' is the index of the sampler in the pipeline
      */
     void PublishTextureBinding(u32 index, TextureView *view, const interconnect::TextureSamplerControl &control);
@@ -283,6 +296,8 @@ namespace skyline::gpu::gl {
         u32 gridX{}, gridY{}, gridZ{};
         std::vector<GlUniformData> uniforms;
         std::vector<GlComputeStorage> storage;
+        std::vector<GlTextureBinding> textures;
+        std::vector<GlImageBinding> images;
     };
 
     /**
@@ -367,5 +382,6 @@ namespace skyline::gpu::gl {
       private:
         u32 GetSampler(const std::array<u32, 8> &control, bool integerTexture);
         void BindUniformBuffers(const std::vector<GlUniformData> &uniforms, GlDrawStats &stats);
+        void BindTextures(GlRenderContext &context, const std::vector<GlTextureBinding> &textures, GlDrawStats &stats, std::string *captureText);
     };
 }

@@ -65,8 +65,8 @@ namespace skyline::gpu::interconnect::kepler_compute {
             computeInfo.storageBuffers.push_back({storageBinding, buffer.cbuf_index, buffer.cbuf_offset, buffer.is_written});
             storageBinding += buffer.count;
         }
-        if (!info.texture_descriptors.empty() || !info.texture_buffer_descriptors.empty() || !info.image_descriptors.empty() || !info.image_buffer_descriptors.empty())
-            computeInfo.unsupportedResources = true;
+        if (!info.texture_buffer_descriptors.empty() || !info.image_buffer_descriptors.empty())
+            computeInfo.unsupportedResources = true; // Texel buffers aren't bound by the dispatch yet
         gl::GlShaderTest::Get().SetComputeInfo(GlComputePipelineId(packedState), std::move(computeInfo));
 
         gl::GlShaderTest::Get().SubmitPipeline(GlComputePipelineId(packedState), std::move(glStages));
@@ -192,6 +192,35 @@ namespace skyline::gpu::interconnect::kepler_compute {
                 view.PurgeCaches();
 
             lastExecutionTag = executionTag;
+        }
+    }
+
+    void Pipeline::PublishGlResources(InterconnectContext &ctx, ConstantBufferSet &constantBuffers, Samplers &samplers, Textures &textures) {
+        u32 textureCount{};
+        for (const auto &desc : shaderStage.info.texture_descriptors)
+            textureCount += desc.count;
+        gl::BeginPublishTextures(textureCount);
+
+        vk::PipelineStageFlags srcStageMask{}, dstStageMask{};
+        u32 textureIndex{};
+        for (const auto &desc : shaderStage.info.texture_descriptors) {
+            for (u32 arrayIdx{}; arrayIdx < desc.count; arrayIdx++) {
+                BindlessHandle handle{ReadBindlessHandle(ctx, constantBuffers, desc, arrayIdx)};
+                GetTextureBinding(ctx, desc, samplers, textures, handle, vk::PipelineStageFlagBits::eComputeShader, srcStageMask, dstStageMask, textureIndex++);
+            }
+        }
+
+        u32 imageCount{};
+        for (const auto &desc : shaderStage.info.image_descriptors)
+            imageCount += desc.count;
+        gl::BeginPublishImages(imageCount);
+
+        u32 imageIndex{};
+        for (const auto &desc : shaderStage.info.image_descriptors) {
+            for (u32 arrayIdx{}; arrayIdx < desc.count; arrayIdx++) {
+                BindlessHandle handle{ReadBindlessHandle(ctx, constantBuffers, desc, arrayIdx)};
+                gl::PublishImageBinding(imageIndex++, textures.GetTexture(ctx, handle.textureIndex, desc.type), desc.is_written);
+            }
         }
     }
 

@@ -4,6 +4,9 @@
 #include <string>
 #include <mutex>
 #include <chrono>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <GLES3/gl32.h>
 #include <fmt/format.h>
 #include "gl_shader_test.h"
@@ -40,6 +43,13 @@ namespace skyline::gpu::gl {
     GlShaderTest &GlShaderTest::Get() {
         static GlShaderTest test;
         return test;
+    }
+
+    void GlShaderTest::SetCacheDirectory(std::string directory) {
+        std::error_code error;
+        std::filesystem::create_directories(directory, error);
+        std::scoped_lock lock{mutex};
+        cacheDirectory = error ? std::string{} : std::move(directory);
     }
 
     void GlShaderTest::Enable() {
@@ -210,7 +220,62 @@ namespace skyline::gpu::gl {
         return 0;
     }
 
+    namespace {
+        // The file of a program in the cache: the sources of its stages, the driver and the GPU decide the name
+        std::string CacheFileName(const std::string &directory, const std::vector<GlShaderTest::StageSource> &stages) {
+            u64 hash{0xCBF29CE484222325ULL};
+            auto add{[&hash](const void *data, size_t size) {
+                for (size_t i{}; i < size; i++) {
+                    hash ^= static_cast<const u8 *>(data)[i];
+                    hash *= 0x100000001B3ULL;
+                }
+            }};
+            for (const auto &stage : stages) {
+                u32 type{static_cast<u32>(stage.stage)};
+                add(&type, sizeof(type));
+                add(stage.source.data(), stage.source.size());
+            }
+            for (auto name : {GL_RENDERER, GL_VERSION}) {
+                const auto *text{reinterpret_cast<const char *>(glGetString(name))};
+                if (text)
+                    add(text, std::strlen(text));
+            }
+            return fmt::format("{}/{:016x}.glprogram", directory, hash);
+        }
+    }
+
     void GlShaderTest::Link(const Pending &pipeline) {
+        std::string cacheFile;
+        {
+            std::scoped_lock lock{mutex};
+            bool cacheable{!cacheDirectory.empty() && std::ranges::none_of(pipeline.stages, [](const auto &stage) { return stage.source.empty(); })};
+            if (cacheable)
+                cacheFile = CacheFileName(cacheDirectory, pipeline.stages);
+        }
+
+        // A program that was linked in an earlier run loads from the binary that the driver gave
+        if (!cacheFile.empty()) {
+            if (std::ifstream file{cacheFile, std::ios::binary}) {
+                u32 header[2]{};
+                file.read(reinterpret_cast<char *>(header), sizeof(header));
+                std::vector<char> binary((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+                if (file.eof() || file.good()) {
+                    TraceShader(pipeline.pipelineId, "loading the program from the cache");
+                    GLuint cached{glCreateProgram()};
+                    glProgramBinary(cached, header[0], binary.data(), static_cast<GLsizei>(binary.size()));
+                    GLint cachedStatus{};
+                    glGetProgramiv(cached, GL_LINK_STATUS, &cachedStatus);
+                    if (cachedStatus && header[1] == binary.size()) {
+                        linkedPrograms++;
+                        cachedPrograms++;
+                        programs[pipeline.pipelineId] = cached;
+                        return;
+                    }
+                    glDeleteProgram(cached);
+                }
+            }
+        }
+
         TraceShader(pipeline.pipelineId, "compiling the shaders");
         std::vector<GLuint> shaders;
         bool allCompiled{true};
@@ -245,6 +310,8 @@ namespace skyline::gpu::gl {
             glAttachShader(program, shader);
         if (!hasFragment)
             glAttachShader(program, emptyFragmentShader);
+        if (!cacheFile.empty())
+            glProgramParameteri(program, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
         glLinkProgram(program);
         for (auto shader : shaders) {
             glDetachShader(program, shader);
@@ -259,6 +326,26 @@ namespace skyline::gpu::gl {
         if (status) {
             linkedPrograms++;
             programs[pipeline.pipelineId] = program;
+
+            // Kept for the next run
+            if (!cacheFile.empty()) {
+                GLint length{};
+                glGetProgramiv(program, GL_PROGRAM_BINARY_LENGTH, &length);
+                if (length > 0) {
+                    std::vector<char> binary(static_cast<size_t>(length));
+                    GLsizei written{};
+                    GLenum format{};
+                    glGetProgramBinary(program, length, &written, &format, binary.data());
+                    if (written > 0) {
+                        u32 header[2]{static_cast<u32>(format), static_cast<u32>(written)};
+                        if (std::ofstream file{cacheFile, std::ios::binary | std::ios::trunc}) {
+                            file.write(reinterpret_cast<const char *>(header), sizeof(header));
+                            file.write(binary.data(), written);
+                            savedPrograms++;
+                        }
+                    }
+                }
+            }
             return;
         }
 
@@ -287,7 +374,7 @@ namespace skyline::gpu::gl {
         if (compiledShaders + failedShaders + linkedPrograms + failedPrograms == 0)
             return;
 
-        LOGINF("OpenGL ES shaders so far: {} compiled, {} failed; pipelines: {} linked, {} failed", compiledShaders, failedShaders, linkedPrograms, failedPrograms);
+        LOGINF("OpenGL ES shaders so far: {} compiled, {} failed; pipelines: {} linked ({} loaded from the disk cache, {} saved to it), {} failed", compiledShaders, failedShaders, linkedPrograms, cachedPrograms, savedPrograms, failedPrograms);
 
         // The most common errors first
         std::vector<std::pair<std::string, u64>> sorted(errorCounts.begin(), errorCounts.end());
