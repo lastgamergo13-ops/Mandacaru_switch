@@ -8,6 +8,8 @@
 #include <filesystem>
 #include <fstream>
 #include <GLES3/gl32.h>
+#include <EGL/egl.h>
+#include <pthread.h>
 #include <fmt/format.h>
 #include "gl_shader_test.h"
 #include "gl_draw.h"
@@ -67,6 +69,7 @@ namespace skyline::gpu::gl {
         if (pending.size() >= MaxPending)
             pending.pop_front(); // The newest pipelines are the ones that matter, the thread that compiles can't keep up with a game that creates many
         pending.push_back({pipelineId, std::move(stages)});
+        pendingChanged.notify_one();
     }
 
     std::shared_ptr<const std::vector<GlPipelineUniformBuffer>> GlShaderTest::GetUniformBuffers(u64 pipelineId) {
@@ -87,6 +90,7 @@ namespace skyline::gpu::gl {
     }
 
     u32 GlShaderTest::GetProgram(u64 pipelineId) const {
+        std::scoped_lock lock{mutex};
         auto it{programs.find(pipelineId)};
         return it != programs.end() ? it->second : 0;
     }
@@ -138,13 +142,17 @@ namespace skyline::gpu::gl {
         // The key of the summary is the first error without the position ("0:123(45): error: ..." -> "error: ...")
         size_t firstError{log.find("rror")};
         std::string key{firstError == std::string::npos ? log.substr(0, 120) : log.substr(firstError, std::min<size_t>(log.find('\n', firstError) - firstError, 160))};
+        std::scoped_lock lock{statsMutex};
         errorCounts[key]++;
     }
 
     u32 GlShaderTest::Compile(u64 pipelineId, const StageSource &stage) {
         if (!stage.emitError.empty()) {
             failedShaders++;
-            errorCounts["GLSL conversion: " + stage.emitError.substr(0, 150)]++;
+            {
+                std::scoped_lock lock{statsMutex};
+                errorCounts["GLSL conversion: " + stage.emitError.substr(0, 150)]++;
+            }
             if (loggedFailures < MaxLoggedFailures) {
                 loggedFailures++;
                 LOGINF("OpenGL ES pipeline {}: the GLSL of the shader {:016X} ({}) couldn't be made: {}", pipelineId, stage.hash, vk::to_string(stage.stage), stage.emitError.substr(0, 400));
@@ -268,7 +276,10 @@ namespace skyline::gpu::gl {
                     if (cachedStatus && header[1] == binary.size()) {
                         linkedPrograms++;
                         cachedPrograms++;
-                        programs[pipeline.pipelineId] = cached;
+                        {
+                            std::scoped_lock lock{mutex};
+                            programs[pipeline.pipelineId] = cached;
+                        }
                         return;
                     }
                     glDeleteProgram(cached);
@@ -296,11 +307,13 @@ namespace skyline::gpu::gl {
         // A pipeline without a fragment shader (a pass that only writes depth, for example) is linked with one that does nothing: OpenGL ES doesn't link a program that only has a vertex shader unless it's separable
         bool hasFragment{std::ranges::any_of(pipeline.stages, [](const auto &stage) { return stage.stage == vk::ShaderStageFlagBits::eFragment || stage.stage == vk::ShaderStageFlagBits::eCompute; })}; // A compute shader is linked alone
         if (!hasFragment) {
+            std::unique_lock emptyLock{statsMutex};
             if (!emptyFragmentShader) {
                 constexpr const char *EmptyFragment{"#version 320 es\nprecision highp float;\nvoid main() {}\n"};
                 emptyFragmentShader = glCreateShader(GL_FRAGMENT_SHADER);
                 glShaderSource(emptyFragmentShader, 1, &EmptyFragment, nullptr);
                 glCompileShader(emptyFragmentShader);
+                glFinish(); // The other threads use it through their contexts
             }
         }
 
@@ -325,7 +338,10 @@ namespace skyline::gpu::gl {
         TraceShader(pipeline.pipelineId, "linked (or failed to link)");
         if (status) {
             linkedPrograms++;
-            programs[pipeline.pipelineId] = program;
+            {
+                std::scoped_lock lock{mutex};
+                programs[pipeline.pipelineId] = program;
+            }
 
             // Kept for the next run
             if (!cacheFile.empty()) {
@@ -374,16 +390,94 @@ namespace skyline::gpu::gl {
         if (compiledShaders + failedShaders + linkedPrograms + failedPrograms == 0)
             return;
 
-        LOGINF("OpenGL ES shaders so far: {} compiled, {} failed; pipelines: {} linked ({} loaded from the disk cache, {} saved to it), {} failed", compiledShaders, failedShaders, linkedPrograms, cachedPrograms, savedPrograms, failedPrograms);
+        LOGINF("OpenGL ES shaders so far: {} compiled, {} failed; pipelines: {} linked ({} loaded from the disk cache, {} saved to it), {} failed", compiledShaders.load(), failedShaders.load(), linkedPrograms.load(), cachedPrograms.load(), savedPrograms.load(), failedPrograms.load());
 
         // The most common errors first
-        std::vector<std::pair<std::string, u64>> sorted(errorCounts.begin(), errorCounts.end());
+        std::vector<std::pair<std::string, u64>> sorted;
+        {
+            std::scoped_lock lock{statsMutex};
+            sorted.assign(errorCounts.begin(), errorCounts.end());
+        }
         std::ranges::sort(sorted, [](const auto &a, const auto &b) { return a.second > b.second; });
         for (size_t i{}; i < std::min<size_t>(sorted.size(), 8); i++)
             LOGINF("OpenGL ES shader error x{}: {}", sorted[i].second, sorted[i].first);
     }
 
+    void GlShaderTest::StartWorkers(EGLDisplay display, EGLConfig config, EGLContext shareContext, u32 count) {
+        StopWorkers();
+        stopWorkers = false;
+        for (u32 i{}; i < count; i++) {
+            workers.emplace_back([this, display, config, shareContext, i] {
+                pthread_setname_np(pthread_self(), "Sky-GlLink");
+                const EGLint attributes[]{EGL_CONTEXT_CLIENT_VERSION, 3, EGL_CONTEXT_MINOR_VERSION_KHR, 2, EGL_NONE};
+                EGLContext context{eglCreateContext(display, config, shareContext, attributes)};
+                if (context == EGL_NO_CONTEXT) {
+                    LOGINF("OpenGL ES: the thread {} that links pipelines couldn't make its context (EGL error 0x{:X}), the presentation thread links them", i, eglGetError());
+                    return;
+                }
+
+                // Without a surface if the driver allows it (EGL_KHR_surfaceless_context), otherwise with a pbuffer of one pixel
+                EGLSurface surface{EGL_NO_SURFACE};
+                if (!eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context)) {
+                    const EGLint pbufferAttributes[]{EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
+                    surface = eglCreatePbufferSurface(display, config, pbufferAttributes);
+                    if (surface == EGL_NO_SURFACE || !eglMakeCurrent(display, surface, surface, context)) {
+                        LOGINF("OpenGL ES: the thread {} that links pipelines couldn't use its context (EGL error 0x{:X}), the presentation thread links them", i, eglGetError());
+                        if (surface != EGL_NO_SURFACE)
+                            eglDestroySurface(display, surface);
+                        eglDestroyContext(display, context);
+                        return;
+                    }
+                }
+
+                activeWorkers++;
+                while (!stopWorkers) {
+                    Pending pipeline;
+                    {
+                        std::unique_lock lock{mutex};
+                        pendingChanged.wait_for(lock, std::chrono::milliseconds(200), [this] { return stopWorkers.load() || !pending.empty(); });
+                        if (stopWorkers)
+                            break;
+                        if (pending.empty())
+                            continue;
+                        pipeline = std::move(pending.front());
+                        pending.pop_front();
+                    }
+
+                    try {
+                        Link(pipeline);
+                    } catch (const std::exception &e) {
+                        LOGINF("OpenGL ES: linking the pipeline {} failed: {}", pipeline.pipelineId, e.what());
+                    }
+                    glFlush(); // So the program is there for the other contexts
+                }
+                activeWorkers--;
+
+                eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+                if (surface != EGL_NO_SURFACE)
+                    eglDestroySurface(display, surface);
+                eglDestroyContext(display, context);
+            });
+        }
+    }
+
+    void GlShaderTest::StopWorkers() {
+        stopWorkers = true;
+        pendingChanged.notify_all();
+        for (auto &worker : workers)
+            if (worker.joinable())
+                worker.join();
+        workers.clear();
+        activeWorkers = 0;
+    }
+
     void GlShaderTest::Process() {
+        // The threads that link pipelines do it, the presentation thread only writes the summary
+        if (activeWorkers > 0) {
+            LogSummary();
+            return;
+        }
+
         // The pipelines are linked until a time budget is used (the games ask for many at once and a frame can't wait too long): at least one per call, and more when there are many waiting
         auto start{std::chrono::steady_clock::now()};
         size_t pendingCount;

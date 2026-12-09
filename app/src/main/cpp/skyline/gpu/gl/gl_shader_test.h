@@ -9,7 +9,10 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include <condition_variable>
 #include <memory>
+#include <thread>
+#include <EGL/egl.h>
 #include <vulkan/vulkan.hpp>
 #include <common.h>
 #include "spirv_to_glsl.h"
@@ -78,13 +81,17 @@ namespace skyline::gpu::gl {
         static constexpr size_t MaxLoggedFailures{12}; //!< The first failures are logged in full (error and the line of the source that has it)
 
         std::atomic<bool> enabled{};
-        std::mutex mutex;
+        mutable std::mutex mutex;
+        std::condition_variable pendingChanged; //!< Wakes the threads that link the pipelines when there is one to link
         std::deque<Pending> pending;
 
-        // Only used by the OpenGL ES thread
-        u64 compiledShaders{}, failedShaders{}, linkedPrograms{}, failedPrograms{}, cachedPrograms{}, savedPrograms{};
+        std::vector<std::thread> workers; //!< The threads that link the pipelines (each one has a context that shares the objects of the context of the presentation)
+        std::atomic<bool> stopWorkers{};
+        std::atomic<u32> activeWorkers{}; //!< How many of the threads made their context and are linking
+        std::mutex statsMutex; //!< The failure counters and the objects that are made once and used by every thread
+        std::atomic<u64> compiledShaders{}, failedShaders{}, linkedPrograms{}, failedPrograms{}, cachedPrograms{}, savedPrograms{};
         std::string cacheDirectory; //!< Where the linked programs are kept between runs (the program binaries of the driver), empty for no cache, 'mutex' has to be locked
-        u32 loggedFailures{};
+        std::atomic<u32> loggedFailures{};
         std::map<std::string, u64> errorCounts; //!< The first line of the error of the driver (without the position) -> how many shaders or programs had it
         std::unordered_map<u64, u32> programs; //!< The linked programs by the id of the pipeline
         std::unordered_map<u64, std::shared_ptr<const GlComputeInfo>> computeInfos; //!< 'mutex' has to be locked
@@ -107,6 +114,17 @@ namespace skyline::gpu::gl {
         static GlShaderTest &Get();
 
         void Enable();
+
+        /**
+         * @brief Starts threads that compile and link the pipelines: the driver of the test device takes a few tenths of a second for each and a game asks for hundreds, the draws of a pipeline are skipped until it's linked
+         * @param display, config, shareContext The context of the presentation thread, the contexts of the threads share its objects
+         */
+        void StartWorkers(EGLDisplay display, EGLConfig config, EGLContext shareContext, u32 count);
+
+        /**
+         * @brief Stops the threads (the context that they share has to be destroyed after this)
+         */
+        void StopWorkers();
 
         /**
          * @brief Sets the directory where the linked programs are kept between runs: a game asks for hundreds of pipelines, the driver of the test device takes seconds for each and the binaries load in milliseconds

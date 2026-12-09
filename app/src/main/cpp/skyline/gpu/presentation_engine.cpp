@@ -476,6 +476,7 @@ namespace skyline::gpu {
         // Any failure here is NOT handled on purpose (no fallback to Vulkan, the frames aren't dropped): the exception ends the emulator so it's clear what the OpenGL ES backend is missing
         if (!egl || eglContextGeneration != eglWindowGeneration) {
             gallery.reset(); // The previous context (if any) is current on this thread, the objects of the gallery and the render targets are deleted with it and the context is destroyed before the one for the new window is created
+            gl::GlShaderTest::Get().StopWorkers(); // Their contexts share the objects of this one
             drawResources.reset();
             renderTargets.reset();
             textures.reset();
@@ -489,6 +490,7 @@ namespace skyline::gpu {
             renderTargets = std::make_unique<gl::GlRenderTargetCache>();
             textures = std::make_unique<gl::GlTextureCache>(state);
             drawResources = std::make_unique<gl::GlDrawResources>();
+            gl::GlShaderTest::Get().StartWorkers(egl->Display(), egl->Config(), egl->Context(), 3);
         }
 
         // What the guest asked the OpenGL ES backend to do since the last frame runs here, on the thread that owns the context

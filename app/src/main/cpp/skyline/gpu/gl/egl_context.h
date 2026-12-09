@@ -46,6 +46,21 @@ namespace skyline::gpu::gl {
 
       public:
         /**
+         * @brief What a thread needs to make a context that shares the objects of this one (programs, shaders, textures)
+         */
+        EGLDisplay Display() const {
+            return display;
+        }
+
+        EGLConfig Config() const {
+            return config;
+        }
+
+        EGLContext Context() const {
+            return context;
+        }
+
+        /**
          * @brief Creates the display, the context (OpenGL ES 3.2 if the driver has it, otherwise 3.0 so it can be reported) and the window surface
          * @note Throws skyline::exception if any of that fails, nothing is left behind in that case
          */
