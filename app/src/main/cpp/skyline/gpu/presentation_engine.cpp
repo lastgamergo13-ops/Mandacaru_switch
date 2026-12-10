@@ -18,6 +18,7 @@
 #include "gl/texture_gallery.h"
 #include "gl/gl_command_queue.h"
 #include "gl/gl_draw.h"
+#include "gl/gl_caps.h"
 #include "gl/gl_shader_test.h"
 #include "gl/gl_render_target_cache.h"
 #include "gl/gl_texture_cache.h"
@@ -490,6 +491,7 @@ namespace skyline::gpu {
             renderTargets = std::make_unique<gl::GlRenderTargetCache>();
             textures = std::make_unique<gl::GlTextureCache>(state);
             drawResources = std::make_unique<gl::GlDrawResources>();
+            gl::GlCapabilities::Get().EnableDebugOutput(); // The messages of the driver for this context (the threads that link pipelines do it for theirs)
             gl::GlShaderTest::Get().StartWorkers(egl->Display(), egl->Config(), egl->Context(), 3);
         }
 
@@ -532,5 +534,28 @@ namespace skyline::gpu {
         gl::TraceStage("eglSwapBuffers");
         egl->SwapBuffers();
         gl::TraceStage("frame presented");
+
+        // The frame counters that the app shows (the same moving average as the Vulkan path)
+        timespec monotonic;
+        clock_gettime(CLOCK_MONOTONIC, &monotonic);
+        i64 timestamp{static_cast<i64>(monotonic.tv_sec) * constant::NsInSecond + monotonic.tv_nsec};
+        if (frameTimestamp) {
+            i64 sampleWeight{Fps ? Fps : 1};
+            auto weightedAverage{[](auto weight, auto previousAverage, auto current) {
+                return (((weight - 1) * previousAverage) + current) / weight;
+            }};
+
+            i64 currentFrametime{timestamp - frameTimestamp};
+            averageFrametimeNs = weightedAverage(sampleWeight, averageFrametimeNs, currentFrametime);
+            AverageFrametimeMs = static_cast<jfloat>(averageFrametimeNs) / constant::NsInMillisecond;
+
+            i64 currentFrametimeDeviation{std::abs(averageFrametimeNs - currentFrametime)};
+            averageFrametimeDeviationNs = weightedAverage(sampleWeight, averageFrametimeDeviationNs, currentFrametimeDeviation);
+            AverageFrametimeDeviationMs = static_cast<jfloat>(averageFrametimeDeviationNs) / constant::NsInMillisecond;
+
+            if (averageFrametimeNs > 0)
+                Fps = static_cast<jint>(std::round(static_cast<float>(constant::NsInSecond) / static_cast<float>(averageFrametimeNs)));
+        }
+        frameTimestamp = timestamp;
     }
 }

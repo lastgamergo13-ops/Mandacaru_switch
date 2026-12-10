@@ -193,6 +193,7 @@ namespace skyline::gpu::gl {
         auto &capabilities{GlCapabilities::Get()};
         capabilities.Initialize(info);
         capabilities.LogReport();
+        capabilities.LogLimits();
     }
 
     bool ProbeOpenGlEs32(ANativeWindow *window) {

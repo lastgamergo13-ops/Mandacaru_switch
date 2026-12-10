@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include <string_view>
+#include <atomic>
+#include <GLES3/gl32.h>
+#include <EGL/egl.h>
 #include "gl_caps.h"
 
 namespace skyline::gpu::gl {
@@ -18,6 +21,7 @@ namespace skyline::gpu::gl {
         bptc = has("GL_EXT_texture_compression_bptc");
         astc = has("GL_KHR_texture_compression_astc_ldr");
         renderSnorm = has("GL_EXT_render_snorm");
+        debug = has("GL_KHR_debug") || info.IsEs32OrNewer();
         depthClamp = has("GL_EXT_depth_clamp");
         clipControl = has("GL_EXT_clip_control");
         baseInstance = has("GL_EXT_base_instance");
@@ -76,5 +80,97 @@ namespace skyline::gpu::gl {
 
         for (const auto &feature : features)
             LOGINF("OpenGL ES feature {}: {} -> {}", feature.extension, feature.available ? "AVAILABLE" : "MISSING", feature.available ? feature.whenAvailable : feature.whenMissing);
+
+        // The functions that the backend gets with eglGetProcAddress (libGLESv2 doesn't export them): the ones that come back null are written here, calling one would end the emulator
+        struct Procedure {
+            const char *name;
+            const char *use;
+        };
+        const Procedure procedures[]{
+            {"glClipControlEXT", "the clip space of Vulkan (GL_EXT_clip_control)"},
+            {"glPolygonModeNV", "polygon mode with GL_NV_polygon_mode"},
+        };
+        for (const auto &procedure : procedures)
+            LOGINF("OpenGL ES procedure {}: {} ({})", procedure.name, eglGetProcAddress(procedure.name) ? "available" : "NOT AVAILABLE (null)", procedure.use);
+    }
+
+    namespace {
+        void GL_APIENTRY DebugMessage(GLenum, GLenum type, GLuint id, GLenum severity, GLsizei length, const GLchar *message, const void *) {
+            static std::atomic<u32> logged{};
+            u32 count{logged++};
+            if (count >= 150 && count % 1000 != 0)
+                return; // A driver can write the same warning for every draw
+
+            const char *typeText;
+            switch (type) {
+                case 0x824C:
+                    typeText = "error";
+                    break;
+                case 0x824D:
+                    typeText = "deprecated behavior";
+                    break;
+                case 0x824E:
+                    typeText = "undefined behavior";
+                    break;
+                case 0x824F:
+                    typeText = "portability";
+                    break;
+                case 0x8250:
+                    typeText = "performance";
+                    break;
+                default:
+                    typeText = "other";
+                    break;
+            }
+            LOGINF("OpenGL ES driver message ({}, severity 0x{:X}, id {}, #{}): {}", typeText, severity, id, count + 1, std::string_view{message, static_cast<size_t>(length)});
+        }
+    }
+
+    void GlCapabilities::LogLimits() const {
+        struct Limit {
+            const char *name;
+            GLenum parameter;
+            i64 needed; //!< What the backend assumes (0 if it doesn't assume anything)
+            const char *why;
+        };
+        const Limit limits[]{
+            {"GL_MAX_TEXTURE_SIZE", GL_MAX_TEXTURE_SIZE, 8192, "the biggest textures and render targets of the guest"},
+            {"GL_MAX_3D_TEXTURE_SIZE", GL_MAX_3D_TEXTURE_SIZE, 0, ""},
+            {"GL_MAX_ARRAY_TEXTURE_LAYERS", GL_MAX_ARRAY_TEXTURE_LAYERS, 256, "texture arrays"},
+            {"GL_MAX_TEXTURE_IMAGE_UNITS", GL_MAX_TEXTURE_IMAGE_UNITS, 16, "the samplers of a fragment shader"},
+            {"GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS", GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, 64, "the samplers of all the stages of a pipeline (the units are numbered by the order of the Vulkan descriptors, up to 64)"},
+            {"GL_MAX_UNIFORM_BUFFER_BINDINGS", GL_MAX_UNIFORM_BUFFER_BINDINGS, 84, "the constant buffers of all the stages (the backend binds up to 84)"},
+            {"GL_MAX_UNIFORM_BLOCK_SIZE", GL_MAX_UNIFORM_BLOCK_SIZE, 65536, "a constant buffer is a block of 64 KB"},
+            {"GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS", GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS, 32, "the storage buffers of the compute shaders (the backend binds up to 32)"},
+            {"GL_MAX_SHADER_STORAGE_BLOCK_SIZE", GL_MAX_SHADER_STORAGE_BLOCK_SIZE, 32 * 1024 * 1024, "a storage buffer of a compute shader (up to 32 MB are copied)"},
+            {"GL_MAX_IMAGE_UNITS", GL_MAX_IMAGE_UNITS, 8, "the storage images of the compute shaders"},
+            {"GL_MAX_VERTEX_ATTRIBS", GL_MAX_VERTEX_ATTRIBS, 32, "the 32 vertex attributes of the Maxwell GPU"},
+            {"GL_MAX_VERTEX_ATTRIB_BINDINGS", GL_MAX_VERTEX_ATTRIB_BINDINGS, 16, "the 16 vertex streams"},
+            {"GL_MAX_VERTEX_ATTRIB_STRIDE", GL_MAX_VERTEX_ATTRIB_STRIDE, 4095, "the stride of a vertex stream (12 bits in the guest)"},
+            {"GL_MAX_VERTEX_ATTRIB_RELATIVE_OFFSET", GL_MAX_VERTEX_ATTRIB_RELATIVE_OFFSET, 16383, "the offset of an attribute in its vertex (14 bits in the guest)"},
+            {"GL_MAX_DRAW_BUFFERS", GL_MAX_DRAW_BUFFERS, 8, "the 8 color render targets"},
+            {"GL_MAX_COLOR_ATTACHMENTS", GL_MAX_COLOR_ATTACHMENTS, 8, "the 8 color render targets"},
+            {"GL_MAX_COMPUTE_SHARED_MEMORY_SIZE", GL_MAX_COMPUTE_SHARED_MEMORY_SIZE, 16384, "the shared memory of the compute shaders"},
+            {"GL_MAX_COMPUTE_WORK_GROUP_INVOCATIONS", GL_MAX_COMPUTE_WORK_GROUP_INVOCATIONS, 128, "the threads of a workgroup"},
+        };
+
+        for (const auto &limit : limits) {
+            GLint value{};
+            glGetIntegerv(limit.parameter, &value);
+            if (limit.needed && value < limit.needed)
+                LOGINF("OpenGL ES limit {} = {}: LOWER than the {} that the backend assumes for {}", limit.name, value, limit.needed, limit.why);
+            else
+                LOGINF("OpenGL ES limit {} = {}{}{}", limit.name, value, limit.needed ? " (enough for " : "", limit.needed ? std::string{limit.why} + ")" : std::string{});
+        }
+        while (glGetError() != GL_NO_ERROR) {}
+    }
+
+    void GlCapabilities::EnableDebugOutput() const {
+        if (!debug)
+            return;
+
+        glEnable(0x92E0); // GL_DEBUG_OUTPUT
+        glDebugMessageCallback(DebugMessage, nullptr);
+        glDebugMessageControl(GL_DONT_CARE, GL_DONT_CARE, 0x826B, 0, nullptr, GL_FALSE); // Not the notifications
     }
 }

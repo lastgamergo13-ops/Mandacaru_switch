@@ -11,6 +11,7 @@
 #include <EGL/egl.h>
 #include <pthread.h>
 #include <fmt/format.h>
+#include "gl_caps.h"
 #include "gl_shader_test.h"
 #include "gl_draw.h"
 
@@ -430,6 +431,7 @@ namespace skyline::gpu::gl {
                     }
                 }
 
+                GlCapabilities::Get().EnableDebugOutput();
                 activeWorkers++;
                 while (!stopWorkers) {
                     Pending pipeline;
