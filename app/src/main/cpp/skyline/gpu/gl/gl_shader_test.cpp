@@ -9,6 +9,7 @@
 #include <fstream>
 #include <GLES3/gl32.h>
 #include <EGL/egl.h>
+#include <EGL/eglext.h>
 #include <pthread.h>
 #include <fmt/format.h>
 #include "gl_caps.h"
