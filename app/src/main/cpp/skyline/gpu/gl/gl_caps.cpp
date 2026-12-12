@@ -141,7 +141,7 @@ namespace skyline::gpu::gl {
             {"GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS", GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, 64, "the samplers of all the stages of a pipeline (the units are numbered by the order of the Vulkan descriptors, up to 64)"},
             {"GL_MAX_UNIFORM_BUFFER_BINDINGS", GL_MAX_UNIFORM_BUFFER_BINDINGS, 84, "the constant buffers of all the stages (the backend binds up to 84)"},
             {"GL_MAX_UNIFORM_BLOCK_SIZE", GL_MAX_UNIFORM_BLOCK_SIZE, 65536, "a constant buffer is a block of 64 KB"},
-            {"GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS", GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS, 32, "the storage buffers of the compute shaders (the backend binds up to 32)"},
+            {"GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS", GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS, 16, "the storage buffers of the compute shaders (the shaders of the games use up to 9)"},
             {"GL_MAX_SHADER_STORAGE_BLOCK_SIZE", GL_MAX_SHADER_STORAGE_BLOCK_SIZE, 32 * 1024 * 1024, "a storage buffer of a compute shader (up to 32 MB are copied)"},
             {"GL_MAX_IMAGE_UNITS", GL_MAX_IMAGE_UNITS, 8, "the storage images of the compute shaders"},
             {"GL_MAX_VERTEX_ATTRIBS", GL_MAX_VERTEX_ATTRIBS, 32, "the 32 vertex attributes of the Maxwell GPU"},

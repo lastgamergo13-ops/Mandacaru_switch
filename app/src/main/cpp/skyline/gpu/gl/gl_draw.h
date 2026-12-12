@@ -340,7 +340,7 @@ namespace skyline::gpu::gl {
         u32 loggedErrors{};
         u32 loggedViewports{};
         bool capturing{}; //!< If the draws of this frame are written to the log (see BeginFrameCapture)
-        u32 captures{}, captureDraws{};
+        u32 captures{}, captureDraws{}, captureTotal{}, captureDepthOnly{};
         i64 nextCaptureMs{};
         u32 loggedTextureFailures{};
         std::map<std::array<u32, 8>, u32> samplers; //!< The sampler objects, by the sampler of the guest

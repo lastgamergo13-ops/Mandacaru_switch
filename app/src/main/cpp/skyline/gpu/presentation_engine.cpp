@@ -492,7 +492,7 @@ namespace skyline::gpu {
             textures = std::make_unique<gl::GlTextureCache>(state);
             drawResources = std::make_unique<gl::GlDrawResources>();
             gl::GlCapabilities::Get().EnableDebugOutput(); // The messages of the driver for this context (the threads that link pipelines do it for theirs)
-            gl::GlShaderTest::Get().StartWorkers(egl->Display(), egl->Config(), egl->Context(), 3);
+            gl::GlShaderTest::Get().StartWorkers(egl->Display(), egl->Config(), egl->Context(), 2);
         }
 
         // What the guest asked the OpenGL ES backend to do since the last frame runs here, on the thread that owns the context

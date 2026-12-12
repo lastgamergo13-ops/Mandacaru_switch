@@ -714,6 +714,8 @@ namespace skyline::gpu::gl {
         capturing = true;
         captures++;
         captureDraws = 0;
+        captureTotal = 0;
+        captureDepthOnly = 0;
         nextCaptureMs = now + 20000;
         LOGINF("OpenGL ES frame capture #{} starts: every draw of this frame is listed (up to 250) with the color of the pixel at the center of its viewport after it", captures);
     }
@@ -722,7 +724,7 @@ namespace skyline::gpu::gl {
         if (!capturing)
             return;
         capturing = false;
-        LOGINF("OpenGL ES frame capture ends: {} draw(s) were run in the frame", captureDraws);
+        LOGINF("OpenGL ES frame capture ends: {} draw(s) were run in the frame, {} are listed, {} of them without a color target", captureTotal, captureDraws, captureDepthOnly);
     }
 
     void GlDrawResources::ExecuteCompute(GlRenderContext &context, const GlComputeCommand &command) {
@@ -1075,7 +1077,11 @@ namespace skyline::gpu::gl {
             stats.executed++;
         }
 
-        if (capturing && captureDraws++ < 250) {
+        if (capturing)
+            captureTotal++;
+        if (capturing && !firstTarget && captureDepthOnly++ >= 12) {
+            // The depth only draws (the shadows and the depth pass are hundreds) are counted, the ones that make the image are the ones to see
+        } else if (capturing && captureDraws++ < 250) {
             // The pixel at the center of the viewport after the draw
             std::string pixel{"not read"};
             if (firstTarget && firstTarget->Format().depthStencil == 0 && !firstTarget->Format().isInteger) {
