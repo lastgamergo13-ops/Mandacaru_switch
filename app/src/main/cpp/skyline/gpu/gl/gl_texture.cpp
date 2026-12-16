@@ -136,6 +136,16 @@ namespace skyline::gpu::gl {
                 if (target == GL_TEXTURE_2D)
                     layers = 1;
                 break;
+            case vk::ImageViewType::e1D:
+                // OpenGL ES has no 1D textures: a 1D texture is a 2D one that is one row tall (the guest gives it a height of 1, and the shader compiler reads it as a 2D one)
+                target = GL_TEXTURE_2D;
+                layers = 1;
+                break;
+            case vk::ImageViewType::e1DArray:
+                target = layers > 1 ? GL_TEXTURE_2D_ARRAY : GL_TEXTURE_2D;
+                if (target == GL_TEXTURE_2D)
+                    layers = 1;
+                break;
             case vk::ImageViewType::eCube:
                 target = GL_TEXTURE_CUBE_MAP;
                 layers = 6;
