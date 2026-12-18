@@ -1087,8 +1087,10 @@ namespace skyline::gpu::gl {
 
         // Done on the host, in the guest memory: the data is there for everything that reads it later (the OpenGL ES backend reads the guest memory when it needs a texture or a vertex)
         size_t size{std::min(dstMapping.size(), srcMapping.size())};
-        if (size && dstMapping.data() && srcMapping.data())
+        if (size && dstMapping.data() && srcMapping.data()) {
             std::memmove(dstMapping.data(), srcMapping.data(), size);
+            NoteGuestWrite(dstMapping.data(), size);
+        }
     }
 
     void GlMaxwellDma::Clear(span<u8> mapping, u32 value) {
@@ -1100,6 +1102,7 @@ namespace skyline::gpu::gl {
         size_t size{mapping.size()};
         for (size_t i{}; i + sizeof(u32) <= size; i += sizeof(u32))
             std::memcpy(words + i, &value, sizeof(u32));
+        NoteGuestWrite(mapping.data(), size);
     }
 
     void GlInline2Memory::Upload(IOVA dst, span<u8> src) {
@@ -1115,6 +1118,7 @@ namespace skyline::gpu::gl {
             if (mapping.data() == nullptr)
                 break;
             std::memcpy(mapping.data(), src.data() + offset, size);
+            NoteGuestWrite(mapping.data(), size);
             offset += size;
         }
     }

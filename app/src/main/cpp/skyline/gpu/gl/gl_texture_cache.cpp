@@ -80,6 +80,27 @@ namespace skyline::gpu::gl {
         return entry->texture;
     }
 
+    void GlTextureCache::InvalidateRanges(const std::vector<std::pair<const u8 *, size_t>> &ranges) {
+        for (auto &entry : entries) {
+            bool overlaps{};
+            for (const auto &mapping : entry->guest.mappings) {
+                const u8 *start{mapping.data()};
+                if (!start)
+                    continue;
+                for (const auto &[address, size] : ranges) {
+                    if (address < start + mapping.size() && start < address + size) {
+                        overlaps = true;
+                        break;
+                    }
+                }
+                if (overlaps)
+                    break;
+            }
+            if (overlaps)
+                entry->dirty = true;
+        }
+    }
+
     void GlTextureCache::Clear() {
         for (auto &entry : entries)
             Destroy(*entry);

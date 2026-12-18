@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <mutex>
+#include <utility>
 #include <string_view>
 #include <GLES3/gl32.h>
 #include <EGL/egl.h>
@@ -177,6 +178,33 @@ namespace skyline::gpu::gl {
         };
         std::mutex computeMutex;
         std::map<u64, ComputeUse> computeUses; //!< By pipeline, what the dispatches of the last report were
+    }
+
+    namespace {
+        std::mutex guestWriteMutex;
+        std::vector<std::pair<const u8 *, size_t>> guestWrites;
+    }
+
+    void NoteGuestWrite(const u8 *address, size_t size) {
+        if (!address || !size)
+            return;
+
+        std::scoped_lock lock{guestWriteMutex};
+        if (!guestWrites.empty()) {
+            // The copies of a frame are often one after the other: they are joined
+            auto &last{guestWrites.back()};
+            if (address >= last.first && address <= last.first + last.second) {
+                last.second = std::max<size_t>(last.second, static_cast<size_t>(address - last.first) + size);
+                return;
+            }
+        }
+        if (guestWrites.size() < 8192)
+            guestWrites.emplace_back(address, size);
+    }
+
+    std::vector<std::pair<const u8 *, size_t>> TakeGuestWrites() {
+        std::scoped_lock lock{guestWriteMutex};
+        return std::exchange(guestWrites, {});
     }
 
     void PublishComputePipeline(u64 pipelineId) {

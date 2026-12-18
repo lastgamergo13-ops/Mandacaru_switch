@@ -58,5 +58,10 @@ namespace skyline::gpu::gl {
          * @brief Destroys every texture
          */
         void Clear();
+
+        /**
+         * @brief Marks the textures that are made from memory that the host wrote as changed, so they are uploaded again the next time they are asked for
+         */
+        void InvalidateRanges(const std::vector<std::pair<const u8 *, size_t>> &ranges);
     };
 }

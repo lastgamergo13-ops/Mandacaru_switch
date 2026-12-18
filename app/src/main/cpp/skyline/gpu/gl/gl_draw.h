@@ -107,6 +107,18 @@ namespace skyline::gpu::gl {
     };
 
     /**
+     * @brief Tells that the host wrote to the memory of the guest (a DMA copy, a clear by DMA, an inline upload): the textures that were made from that memory have to be uploaded again, the write isn't seen by the
+     *        traps of the guest memory
+     * @note Can be called from any thread
+     */
+    void NoteGuestWrite(const u8 *address, size_t size);
+
+    /**
+     * @return The memory that was written since the last call, for the presentation thread to give to the texture cache
+     */
+    std::vector<std::pair<const u8 *, size_t>> TakeGuestWrites();
+
+    /**
      * @brief Called by the Vulkan interconnect when it has the pipeline of a compute dispatch (the id is the one that GlShaderTest knows the pipeline by)
      */
     void PublishComputePipeline(u64 pipelineId);
